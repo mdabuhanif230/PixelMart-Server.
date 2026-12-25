@@ -74,3 +74,53 @@ previewRoomRouter.get("/:roomId/events", (req: Request, res: Response) => {
   const clientId = ClientIdSchema.safeParse(req.query.clientId);
   if (!roomId.success || !clientId.success) return invalid(res, "Invalid preview room or client id.");
 
+  const room = getRoom(roomId.data);
+  const existingCount = viewerCount(room);
+  const client: RoomClient = { id: clientId.data, response: res };
+  room.participants.set(client.id, Date.now());
+  room.clients.add(client);
+  res.status(200).set({
+    "Content-Type": "text/event-stream; charset=utf-8",
+    "Cache-Control": "no-cache, no-transform",
+    Connection: "keep-alive",
+    "X-Accel-Buffering": "no",
+  });
+  res.flushHeaders();
+  res.write("retry: 4000\n\n");
+  send(res, { type: "snapshot", state: room.state, viewerCount: viewerCount(room), sourceId: client.id });
+  if (viewerCount(room) !== existingCount) broadcast(room, { type: "presence" });
+
+  const heartbeat = setInterval(() => res.write(": keepalive\n\n"), 15000);
+  res.on("close", () => {
+    clearInterval(heartbeat);
+    room.clients.delete(client);
+    if (![...room.clients].some((connected) => connected.id === client.id)) room.participants.delete(client.id);
+    room.touchedAt = Date.now();
+    broadcast(room, { type: "presence" });
+  });
+});
+
+previewRoomRouter.post("/:roomId/presence", (req: Request, res: Response) => {
+  const roomId = RoomIdSchema.safeParse(req.params.roomId);
+  const body = z.object({ clientId: ClientIdSchema }).safeParse(req.body);
+  if (!roomId.success || !body.success) return invalid(res, "Invalid preview room presence payload.");
+
+  const room = getRoom(roomId.data);
+  const previousCount = viewerCount(room);
+  room.participants.set(body.data.clientId, Date.now());
+  const nextCount = viewerCount(room);
+  if (nextCount !== previousCount) broadcast(room, { type: "presence" });
+  res.json({ success: true, viewerCount: nextCount });
+});
+
+previewRoomRouter.post("/:roomId/state", (req: Request, res: Response) => {
+  const roomId = RoomIdSchema.safeParse(req.params.roomId);
+  const body = z.object({ clientId: ClientIdSchema, state: StateSchema }).safeParse(req.body);
+  if (!roomId.success || !body.success) return invalid(res, "Invalid preview room update.");
+
+  const room = getRoom(roomId.data);
+  room.state = body.data.state;
+  room.participants.set(body.data.clientId, Date.now());
+  broadcast(room, { type: "state", state: room.state, sourceId: body.data.clientId });
+  res.json({ success: true, viewerCount: viewerCount(room) });
+});
