@@ -189,3 +189,108 @@ sellerRouter.get(
     if (!Types.ObjectId.isValid(req.params.id)) throw ApiError.badRequest("Invalid creator id");
     const { page, limit } = pagination(req, 12, 48);
 
+    const seller = await User.findById(req.params.id)
+      .select("name image bio role createdAt")
+      .lean();
+    if (!seller || seller.role !== "seller") throw ApiError.notFound("Creator not found");
+
+    const filter = { seller: seller._id, status: "approved" as const };
+    const [products, total, stats] = await Promise.all([
+      Product.find(filter)
+        .sort({ createdAt: -1 })
+        .skip((page - 1) * limit)
+        .limit(limit)
+        .select("-fileKey -rejectionReason -description")
+        .lean(),
+      Product.countDocuments(filter),
+      Product.aggregate([
+        { $match: filter },
+        { $group: { _id: null, productCount: { $sum: 1 }, totalSales: { $sum: "$totalSales" }, avgRating: { $avg: "$ratingAvg" } } },
+      ]),
+    ]);
+
+    res.json({
+      success: true,
+      creator: { ...seller, stats: stats[0] ?? { productCount: 0, totalSales: 0, avgRating: 0 } },
+      products,
+      pagination: { total, page, limit, totalPages: Math.max(1, Math.ceil(total / limit)) },
+    });
+  })
+);
+
+/** GET /api/sellers/quick — small helper used by dashboards */
+sellerRouter.get(
+  "/profile",
+  verifyToken,
+  catchAsync(async (req: Request, res: Response) => {
+    const application = await SellerApplication.findOne({ user: req.user!._id }).lean();
+    res.json({ success: true, user: req.user, application });
+  })
+);
+
+/**
+ * GET /api/sellers/sales — paginated per-item sales ledger with totals.
+ * One aggregation pass per concern: count, totals, and the requested page.
+ */
+sellerRouter.get(
+  "/sellers/sales",
+  verifyToken,
+  verifySeller,
+  catchAsync(async (req: Request, res: Response) => {
+    const { page, limit } = pagination(req, 15, 50);
+    const sellerId = req.user!._id;
+    const sellerMatch = { "items.seller": sellerId };
+    const paidMatch = { status: "paid", ...sellerMatch };
+
+    const [countRes, totalsRes, pageRes] = await Promise.all([
+      Order.aggregate([
+        { $match: paidMatch },
+        { $unwind: "$items" },
+        { $match: sellerMatch },
+        { $count: "total" },
+      ]),
+      Order.aggregate([
+        { $match: paidMatch },
+        { $unwind: "$items" },
+        { $match: sellerMatch },
+        {
+          $group: {
+            _id: null,
+            gross: { $sum: "$items.gross" },
+            commission: { $sum: "$items.commission" },
+            net: { $sum: "$items.net" },
+          },
+        },
+      ]),
+      Order.aggregate([
+        { $match: paidMatch },
+        { $unwind: "$items" },
+        { $match: sellerMatch },
+        { $sort: { createdAt: -1 } },
+        { $skip: (page - 1) * limit },
+        { $limit: limit },
+        { $project: { orderNumber: 1, createdAt: 1, item: "$items" } },
+      ]),
+    ]);
+
+    const total = countRes[0]?.total ?? 0;
+
+    res.json({
+      success: true,
+      rows: pageRes.map((row: { _id: unknown; orderNumber: string; createdAt: Date; item: Record<string, unknown> }) => ({
+        orderId: String(row._id),
+        orderNumber: row.orderNumber,
+        date: row.createdAt,
+        product: { _id: row.item.product, name: row.item.title, thumbnail: row.item.thumbnail },
+        quantity: row.item.quantity,
+        gross: row.item.gross,
+        commission: row.item.commission,
+        net: row.item.net,
+      })),
+      totals: totalsRes[0] ?? { gross: 0, commission: 0, net: 0 },
+      pagination: { total, page, limit, totalPages: Math.max(1, Math.ceil(total / limit)) },
+    });
+  })
+);
+
+export const requireApprovedSeller = requireAuth;
