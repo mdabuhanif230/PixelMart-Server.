@@ -46,3 +46,38 @@ const categorySchema = z.object({
   icon: z.string().max(40).optional(),
 });
 
+categoryRouter.post(
+  "/",
+  verifyToken,
+  verifyAdmin,
+  catchAsync(async (req: Request, res: Response) => {
+    const body = categorySchema.parse(req.body);
+    const category = await Category.create(body);
+    res.status(201).json({ success: true, category });
+  })
+);
+
+categoryRouter.patch(
+  "/:id",
+  verifyToken,
+  verifyAdmin,
+  catchAsync(async (req: Request, res: Response) => {
+    const body = categorySchema.partial().parse(req.body);
+    const category = await Category.findByIdAndUpdate(req.params.id, body, { new: true });
+    if (!category) throw ApiError.notFound("Category not found");
+    res.json({ success: true, category });
+  })
+);
+
+categoryRouter.delete(
+  "/:id",
+  verifyToken,
+  verifyAdmin,
+  catchAsync(async (req: Request, res: Response) => {
+    const inUse = await Product.exists({ category: req.params.id, status: { $ne: "archived" } });
+    if (inUse) throw ApiError.badRequest("Category has products — archive it instead.");
+    const category = await Category.findByIdAndDelete(req.params.id);
+    if (!category) throw ApiError.notFound("Category not found");
+    res.json({ success: true, message: "Category deleted." });
+  })
+);
