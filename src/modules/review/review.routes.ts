@@ -152,3 +152,112 @@ reviewRouter.get(
   })
 );
 
+/** GET /api/reviews/me — buyer's own reviews */
+reviewRouter.get(
+  "/me",
+  verifyToken,
+  verifyBuyer,
+  catchAsync(async (req: Request, res: Response) => {
+    const { page, limit } = pagination(req, 10, 50);
+    const filter = { reviewer: req.user!._id };
+    const [items, total] = await Promise.all([
+      Review.find(filter).sort({ createdAt: -1 }).skip((page - 1) * limit).limit(limit).lean(),
+      Review.countDocuments(filter),
+    ]);
+    res.json({
+      success: true,
+      reviews: items,
+      pagination: { total, page, limit, totalPages: Math.max(1, Math.ceil(total / limit)) },
+    });
+  })
+);
+
+/** GET /api/reviews/seller — reviews on the seller's own products, filter by product & rating */
+reviewRouter.get(
+  "/seller",
+  verifyToken,
+  verifySeller,
+  catchAsync(async (req: Request, res: Response) => {
+    const { page, limit } = pagination(req, 10, 50);
+    const myProducts = await Product.find({ seller: req.user!._id }).select("_id");
+    const ids = myProducts.map((p) => p._id);
+
+    const filter: Record<string, unknown> = { product: { $in: ids }, isRemoved: false };
+    if (req.query.productId && req.query.productId !== "all") {
+      filter.product = new Types.ObjectId(String(req.query.productId));
+    }
+    if (req.query.rating) filter.rating = { $gte: Number(req.query.rating) };
+
+    const [items, total] = await Promise.all([
+      Review.find(filter)
+        .sort({ createdAt: -1 })
+        .skip((page - 1) * limit)
+        .limit(limit)
+        .populate("product", "name thumbnail")
+        .lean(),
+      Review.countDocuments(filter),
+    ]);
+
+    res.json({
+      success: true,
+      reviews: items,
+      myProducts: myProducts.map((p) => ({ _id: p._id, name: (p as unknown as { name?: string }).name })),
+      pagination: { total, page, limit, totalPages: Math.max(1, Math.ceil(total / limit)) },
+    });
+  })
+);
+
+/** GET /api/reviews/admin — all reviews incl. removed, for moderation */
+reviewRouter.get(
+  "/admin",
+  verifyToken,
+  verifyAdmin,
+  catchAsync(async (req: Request, res: Response) => {
+    const { page, limit } = pagination(req, 15, 50);
+    const filter: Record<string, unknown> = {};
+    if (req.query.q) {
+      filter.$or = [
+        { reviewerName: { $regex: String(req.query.q), $options: "i" } },
+        { productName: { $regex: String(req.query.q), $options: "i" } },
+      ];
+    }
+    if (req.query.rating) filter.rating = Number(req.query.rating);
+
+    const [items, total] = await Promise.all([
+      Review.find(filter)
+        .sort({ createdAt: -1 })
+        .skip((page - 1) * limit)
+        .limit(limit)
+        .populate("product", "name thumbnail seller")
+        .lean(),
+      Review.countDocuments(filter),
+    ]);
+
+    res.json({
+      success: true,
+      reviews: items,
+      pagination: { total, page, limit, totalPages: Math.max(1, Math.ceil(total / limit)) },
+    });
+  })
+);
+
+const removeSchema = z.object({ reason: z.string().min(5, "Moderation reason is required").max(500) });
+
+/** DELETE /api/reviews/admin/:id — soft remove with a moderation reason */
+reviewRouter.delete(
+  "/admin/:id",
+  verifyToken,
+  verifyAdmin,
+  catchAsync(async (req: Request, res: Response) => {
+    const { reason } = removeSchema.parse(req.body);
+    const review = await Review.findById(req.params.id);
+    if (!review) throw ApiError.notFound("Review not found");
+
+    review.isRemoved = true;
+    review.removalReason = reason;
+    await review.save();
+    await recomputeProductRating(review.product);
+
+    res.json({ success: true, message: "Review removed from public view." });
+  })
+);
