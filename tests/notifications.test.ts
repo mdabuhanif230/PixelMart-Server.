@@ -110,3 +110,62 @@ describe("embedded notifications", () => {
     expect(updatedBuyer?.notifications.every((notification) => notification.read)).toBe(true);
   });
 
+  it("migrates legacy notifications idempotently and drops only after verification", async () => {
+    const createdAt = new Date("2025-01-01T00:00:00.000Z");
+    const notificationId = new Types.ObjectId();
+    await mongoose.connection.collection("notifications").insertOne({
+      _id: notificationId,
+      recipient: new Types.ObjectId(buyerId),
+      title: "Legacy notification",
+      message: "Preserve this message",
+      type: "order",
+      href: "/dashboard/buyer/purchases",
+      read: false,
+      createdAt,
+      updatedAt: createdAt,
+    });
+
+    const db = mongoose.connection.db!;
+    await migrateLegacyNotifications(db, { apply: true, dropLegacy: false, backendUpdated: false });
+    await migrateLegacyNotifications(db, { apply: true, dropLegacy: false, backendUpdated: false });
+
+    let buyer = await User.findById(buyerId);
+    expect(buyer?.notifications).toHaveLength(1);
+    expect(buyer?.notifications[0]).toMatchObject({
+      _id: notificationId,
+      title: "Legacy notification",
+      message: "Preserve this message",
+      read: false,
+      createdAt,
+    });
+    expect(await db.listCollections({ name: "notifications" }).hasNext()).toBe(true);
+
+    await migrateLegacyNotifications(db, { apply: true, dropLegacy: true, backendUpdated: true });
+    buyer = await User.findById(buyerId);
+    expect(buyer?.notifications).toHaveLength(1);
+    expect(await db.listCollections({ name: "notifications" }).hasNext()).toBe(false);
+  });
+
+  it("retains the legacy collection when a recipient cannot be verified", async () => {
+    await mongoose.connection.collection("notifications").insertOne({
+      _id: new Types.ObjectId(),
+      recipient: new Types.ObjectId(),
+      title: "Orphan notification",
+      message: "Must not be dropped",
+      type: "info",
+      href: "",
+      read: false,
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    });
+
+    await expect(
+      migrateLegacyNotifications(mongoose.connection.db!, {
+        apply: true,
+        dropLegacy: true,
+        backendUpdated: true,
+      })
+    ).rejects.toThrow(/no user record/);
+    expect(await mongoose.connection.db!.listCollections({ name: "notifications" }).hasNext()).toBe(true);
+  });
+});
