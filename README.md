@@ -55,3 +55,53 @@ replace it with a `SEED_ADMIN_PASSWORD` env value before sharing this repo.
 
 ## API surface (prefix `/api`)
 
+- `GET  /health` — liveness
+- `GET  /categories` — categories + product counts (aggregation)
+- `GET  /products` — search / filter / sort / pagination (server-side), plus
+  `/featured`, `/trending`, `/recent`, `/best-selling`
+- `POST /upload/image` — authenticated profile image upload (max 5 MB)
+- `POST /products/seller/products` — multipart create (`file`, `thumbnail`, `previews`)
+- `PATCH /admin/products/:id/status` — approve / reject (reason) / archive
+- `POST /orders` — checkout with **DB-frozen prices** → Stripe PaymentIntent
+- `GET  /orders/:id/verify` — sync real Stripe status into the DB
+- `GET  /orders/:id/download/:itemId` — private file, purchase-gated
+- `POST /payments/webhook` — Stripe events (raw body, signature checked)
+- `POST /reviews` — purchase-gated, one per product, never on own listings
+- `POST /applications` → `PATCH /admin/applications/:id` — seller approval flips role
+- `GET  /sellers/sales` — per-item ledger with gross/fee/net (aggregation)
+- `GET  /admin/users` / `PATCH /admin/users/:id/role|block` — RBAC management
+- `GET  /stats/buyer|seller|admin|platform` — dashboard aggregations
+- `POST /ai/recommend` — query-based AI product recommendations from the live catalogue (with local fallback)
+- `GET /ai/for-you` — personalized approved-product picks from saved and purchased products; guests get popular picks
+- `POST /chatbot/chat` — Gemini-powered support/shopping chat (public, catalog-grounded, graceful fallback)
+- `GET  /chatbot/status` — whether the Gemini key is configured
+
+Every protected route runs `verifyToken` + the appropriate role guard
+(`verifyAdmin` / `verifySeller` / `verifyBuyer`); blocked accounts are rejected
+on every request because the user is re-loaded from the DB.
+
+## Demo accounts (after seed)
+
+| Role   | Email                 | Password     |
+| ------ | --------------------- | ------------ |
+| Admin  | mhabuhanif230@gmail.com | Hanif15387126 |
+| Seller | nusrat@pixelmart.com  | Seller@1234  |
+| Buyer  | rafi@pixelmart.com    | Buyer@1234   |
+
+To set a new password for the seeded admin without wiping marketplace data, run
+`npm run admin:reset-password` from `server/`. Enter and confirm the password in
+the terminal prompt; input is not displayed. This requires the server `.env` to
+point at the same MongoDB database as the client.
+
+Notifications are embedded in user records. `npm run migrate:notifications`
+only reports the legacy notification count by default. After deploying the
+embedded-notification backend, verify the configured database and run
+`npm run migrate:notifications -- --apply --drop-legacy --backend-updated`.
+The script verifies each migrated notification before dropping the old
+`notifications` collection and refuses to drop it if a recipient or record
+cannot be verified.
+
+## Environment
+
+See `.env.example` — all secrets live in `.env` (git-ignored). Never expose
+`STRIPE_SECRET_KEY`, `BETTER_AUTH_SECRET` or `AI_API_KEY` to the client.
