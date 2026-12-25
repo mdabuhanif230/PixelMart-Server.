@@ -171,3 +171,95 @@ orderRouter.get(
     const item = order.items.find((i) => String(i._id) === req.params.itemId);
     if (!item) throw ApiError.notFound("Item not found in this order.");
 
+    const product = await Product.findById(item.product).select("fileKey fileName name");
+    if (!product?.fileKey) throw ApiError.notFound("File not available.");
+
+    const filePath = path.join(PRIVATE_DIR, product.fileKey);
+    if (!fs.existsSync(filePath)) throw ApiError.notFound("File missing from storage.");
+
+    res.download(filePath, product.fileName || `${product.name}.zip`);
+  })
+);
+
+/** GET /api/orders/downloads/recent — buyer dashboard "recent downloads" */
+orderRouter.get(
+  "/downloads/recent",
+  verifyToken,
+  verifyBuyer,
+  catchAsync(async (req: Request, res: Response) => {
+    const orders = await Order.find({ buyer: req.user!._id, status: "paid" })
+      .sort({ "payment.paidAt": -1 })
+      .limit(6)
+      .lean();
+
+    const downloads = orders.flatMap((order) =>
+      order.items.map((item) => ({
+        orderId: String(order._id),
+        itemId: String(item._id),
+        title: item.title,
+        thumbnail: item.thumbnail,
+        productId: String(item.product),
+        purchasedAt: order.payment.paidAt ?? order.createdAt,
+      }))
+    );
+
+    res.json({ success: true, downloads: downloads.slice(0, 6) });
+  })
+);
+
+/* ------------------------------------------------------------------ */
+/* Admin order management                                              */
+/* ------------------------------------------------------------------ */
+
+/** GET /api/admin/orders — search by order id / buyer email, filter by status */
+orderRouter.get(
+  "/admin/orders",
+  verifyToken,
+  verifyAdmin,
+  catchAsync(async (req: Request, res: Response) => {
+    const { page, limit } = pagination(req, 15, 50);
+    const filter: Record<string, unknown> = {};
+
+    if (req.query.status && req.query.status !== "all") filter.status = req.query.status;
+    const q = (req.query.q as string | undefined)?.trim();
+    if (q) {
+      const rx = new RegExp(q.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "i");
+      const matchingBuyers = await User.find({ $or: [{ email: rx }, { name: rx }] })
+        .select("_id")
+        .limit(500);
+      filter.$or = [
+        { orderNumber: rx },
+        { "payment.paymentIntentId": rx },
+        { buyer: { $in: matchingBuyers.map((u) => u._id) } },
+      ];
+    }
+
+    const [items, total] = await Promise.all([
+      Order.find(filter)
+        .sort({ createdAt: -1 })
+        .skip((page - 1) * limit)
+        .limit(limit)
+        .populate("buyer", "name email")
+        .lean(),
+      Order.countDocuments(filter),
+    ]);
+
+    res.json({
+      success: true,
+      orders: items,
+      pagination: { total, page, limit, totalPages: Math.max(1, Math.ceil(total / limit)) },
+    });
+  })
+);
+
+/** GET /api/admin/orders/:id */
+orderRouter.get(
+  "/admin/orders/:id",
+  verifyToken,
+  verifyAdmin,
+  catchAsync(async (req: Request, res: Response) => {
+    const order = await Order.findById(req.params.id).populate("buyer", "name email image role").lean();
+    if (!order) throw ApiError.notFound("Order not found");
+    res.json({ success: true, order });
+  })
+);
