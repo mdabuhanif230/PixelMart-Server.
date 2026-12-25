@@ -89,3 +89,71 @@ export async function migrateLegacyNotifications(
     );
   }
 
+  const ids = records.map(({ notification }) => notification._id);
+  const currentEmbeddings = ids.length
+    ? await userCollection
+        .find({ "notifications._id": { $in: ids } }, { projection: { _id: 1, "notifications._id": 1 } })
+        .toArray()
+    : [];
+  const ownersByNotificationId = new Map<string, string>();
+  for (const user of currentEmbeddings) {
+    for (const notification of user.notifications ?? []) {
+      const notificationId = String(notification._id);
+      const previousOwner = ownersByNotificationId.get(notificationId);
+      if (previousOwner && previousOwner !== String(user._id)) {
+        throw new Error(`Notification ${notificationId} is embedded in multiple users; nothing was dropped.`);
+      }
+      ownersByNotificationId.set(notificationId, String(user._id));
+    }
+  }
+  for (const record of records) {
+    const currentOwner = ownersByNotificationId.get(String(record.notification._id));
+    if (currentOwner && currentOwner !== String(record.recipient)) {
+      throw new Error(`Notification ${String(record.notification._id)} has a different owner; nothing was dropped.`);
+    }
+  }
+
+  console.log(`[notification-migration] legacy records=${records.length}`);
+  if (!options.apply) {
+    console.log("[notification-migration] dry run only; pass --apply to migrate.");
+    return;
+  }
+
+  if (records.length) {
+    await User.bulkWrite(
+      records.map(({ recipient, notification }) => ({
+        updateOne: {
+          filter: { _id: recipient, "notifications._id": { $ne: notification._id } },
+          update: { $push: { notifications: notification } },
+        },
+      })),
+      { ordered: true }
+    );
+  }
+
+  const verifiedEmbeddings = ids.length
+    ? await userCollection
+        .find({ "notifications._id": { $in: ids } }, { projection: { _id: 1, "notifications._id": 1 } })
+        .toArray()
+    : [];
+  const verifiedOwners = new Map<string, string>();
+  for (const user of verifiedEmbeddings) {
+    for (const notification of user.notifications ?? []) {
+      verifiedOwners.set(String(notification._id), String(user._id));
+    }
+  }
+  const missing = records.filter(
+    ({ recipient, notification }) => verifiedOwners.get(String(notification._id)) !== String(recipient)
+  );
+  if (missing.length) {
+    throw new Error(`${missing.length} notification(s) failed verification; the legacy collection was retained.`);
+  }
+
+  console.log(`[notification-migration] verified records=${records.length}`);
+  if (options.dropLegacy) {
+    await legacyCollection.drop();
+    console.log("[notification-migration] legacy collection dropped after successful verification.");
+  } else {
+    console.log("[notification-migration] legacy collection retained; pass --drop-legacy after backend rollout.");
+  }
+}
