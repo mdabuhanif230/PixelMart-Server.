@@ -135,3 +135,76 @@ async function askGemini(
       }),
     });
 
+    if (!response.ok) {
+      const detail = await response.text().catch(() => "");
+      throw new Error(`Gemini responded ${response.status}: ${detail.slice(0, 200)}`);
+    }
+
+    const data = (await response.json()) as {
+      candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
+    };
+    const reply = (data.candidates?.[0]?.content?.parts ?? [])
+      .map((part) => part.text ?? "")
+      .join("")
+      .trim();
+
+    if (!reply) throw new Error("Gemini returned an empty reply");
+    return reply;
+  } catch (error) {
+    console.warn("[chatbot] Falling back — Gemini unavailable:", (error as Error).message);
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/** Honest, useful responses when no API key is configured or Gemini is down. */
+function fallbackReply(message: string): string {
+  const q = message.toLowerCase();
+  if (/^(hi|hello|hey|assalam|salam|yo)\b/.test(q)) {
+    return "Hello! I'm Pixel Assistant 👋 I can help you find digital products, explain pricing and checkout, or point you to your downloads. What are you looking for?";
+  }
+  if (/download|my purchas|order|license/.test(q)) {
+    return "Once a purchase is complete, your files are available under **My Purchases** in your buyer dashboard — open a product there and use the Download button. Downloads are restricted to paid orders for your account.";
+  }
+  if (/pay|stripe|card|checkout|refund/.test(q)) {
+    return "Checkout is handled securely by Stripe. In test mode you can use card 4242 4242 4242 4242 with any future expiry and any CVC. Payments are verified by our server before an order is confirmed.";
+  }
+  if (/sell|seller|become|upload/.test(q)) {
+    return "Creators can apply through **Become a Seller**. Once approved, use the seller dashboard to add products (multiple files, up to 20 MB each). New products are reviewed before going live, and sellers keep 90% of each sale.";
+  }
+  if (/product|template|ui kit|price|recommend|icon|font|ebook|design/.test(q)) {
+    return "You can explore the full catalogue on the **Explore** page, with filters for category, price, rating and file type. Describe what you need in the AI recommendation box on the home page and I'll match it to real products. My live AI service is briefly unavailable, so please try again in a moment.";
+  }
+  return "Sorry — my AI service is temporarily unavailable. Please try again shortly. In the meantime, Explore has the full catalogue, and the home page has an AI recommendation tool. I'm happy to help as soon as I'm back online!";
+}
+
+/** POST /api/chatbot/chat — send a message, get a grounded Gemini reply. */
+chatbotRouter.post(
+  "/chat",
+  catchAsync(async (req: Request, res: Response) => {
+    const { message, history } = chatSchema.parse(req.body);
+    const catalog = await loadCatalog();
+    const reply = await askGemini(catalog, message, history);
+
+    res.json({
+      success: true,
+      reply: reply ?? fallbackReply(message),
+      source: reply ? "gemini" : "fallback",
+      model: reply ? env.geminiModel : null,
+      catalogSize: catalog.length,
+    });
+  })
+);
+
+/** GET /api/chatbot/status — lets the widget show an online/offline hint. */
+chatbotRouter.get(
+  "/status",
+  catchAsync(async (_req: Request, res: Response) => {
+    res.json({
+      success: true,
+      configured: Boolean(env.geminiApiKey),
+      model: env.geminiApiKey ? env.geminiModel : null,
+    });
+  })
+);
