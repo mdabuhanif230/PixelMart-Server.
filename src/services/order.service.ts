@@ -90,3 +90,57 @@ function envCurrency() {
   return (process.env.STRIPE_CURRENCY ?? "usd").toLowerCase();
 }
 
+/** Flip an order to `paid` exactly once and credit sales to its products/sellers. */
+export async function markOrderPaid(orderId: string, info: Partial<IOrder["payment"]> = {}) {
+  const order = await Order.findById(orderId);
+  if (!order) return null;
+  if (order.status === "paid") return order;
+
+  order.status = "paid";
+  order.payment.status = "paid";
+  order.payment.paidAt = new Date();
+  Object.assign(order.payment, info);
+  await order.save();
+
+  await Promise.all(
+    order.items.map((item) =>
+      Product.updateOne({ _id: item.product }, { $inc: { totalSales: item.quantity } })
+    )
+  );
+
+  await addNotifications([{
+    recipient: order.buyer,
+    title: "Payment confirmed",
+    message: `Order ${order.orderNumber} is paid. Your downloads are now available.`,
+    type: "order",
+    href: `/dashboard/buyer/purchases`,
+  }]);
+
+  const sellerIds = [...new Set(order.items.map((item) => String(item.seller)))];
+  const sellerNotifications = sellerIds.map((sellerId) => ({
+    recipient: sellerId,
+    title: "A product just sold",
+    message: `One of your products was included in paid order ${order.orderNumber}.`,
+    type: "order" as const,
+    href: "/dashboard/seller/sales",
+  }));
+  if (sellerNotifications.length) await addNotifications(sellerNotifications);
+
+  return order;
+}
+
+export async function markOrderFailed(orderId: string) {
+  const order = await Order.findById(orderId);
+  if (!order || order.status === "paid") return order;
+  order.status = "failed";
+  order.payment.status = "failed";
+  await order.save();
+  await addNotifications([{
+    recipient: order.buyer,
+    title: "Payment needs attention",
+    message: `Payment for order ${order.orderNumber} was not completed. Please try again.`,
+    type: "warning",
+    href: "/checkout",
+  }]);
+  return order;
+}
