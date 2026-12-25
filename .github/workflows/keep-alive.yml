@@ -1,0 +1,15 @@
+name: Keep PixelMart API awake
+
+# Render's free tier sleeps after inactivity, which can cause 504s on the first
+# request after a gap. A scheduled health check keeps the production API warm.
+on:
+  schedule:
+    - cron: "*/10 * * * *"
+  workflow_dispatch:
+
+jobs:
+  ping:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Ping production health endpoint
+        run: curl --fail --silent --show-error https://pixelmart-server-28hl.onrender.com/api/health
