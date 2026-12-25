@@ -217,3 +217,123 @@ aiRouter.post(
       : await askGemini(catalog, query, limit);
     const ids = aiResult?.ids?.length ? aiResult.ids : localScore(catalog, query, limit);
 
+    const products = await Product.find({ _id: { $in: ids }, status: "approved" })
+      .select("-fileKey -rejectionReason -description")
+      .lean();
+
+    // keep AI ordering
+    const ordered = ids
+      .map((id) => products.find((p) => String(p._id) === id))
+      .filter(Boolean) as typeof products;
+
+    res.json({
+      success: true,
+      source: aiResult?.ids?.length ? "ai" : "local",
+      model: aiResult?.model ?? null,
+      reason: aiResult?.ids?.length
+        ? aiResult.reason
+        : env.aiApiKey || env.geminiApiKey
+          ? "AI service was unavailable, so results were ranked locally."
+          : "No AI key configured — results ranked by relevance engine.",
+      query,
+      products: ordered,
+    });
+  })
+);
+
+/** GET /api/ai/status — lets the client show whether the AI engine is live */
+aiRouter.get(
+  "/status",
+  catchAsync(async (_req: Request, res: Response) => {
+    const configured = Boolean(env.aiApiKey || env.geminiApiKey);
+    const model = env.aiApiKey ? env.aiModel : env.geminiApiKey ? env.geminiModel : null;
+    res.json({ success: true, aiConfigured: configured, model });
+  })
+);
+
+/**
+ * GET /api/ai/for-you — personalize recommendations from saved and purchased products.
+ * Guests and new users receive a popular-products starter feed.
+ */
+aiRouter.get(
+  "/for-you",
+  attachOptionalUser,
+  catchAsync(async (req: Request, res: Response) => {
+    const { limit } = forYouSchema.parse(req.query);
+    const buyerId = req.user?._id;
+    const paidOrders = buyerId
+      ? await Order.find({ buyer: buyerId, status: "paid" })
+          .sort({ createdAt: -1 })
+          .limit(30)
+          .select("items.product")
+          .lean()
+      : [];
+    const purchasedIds = paidOrders.flatMap((order) => order.items.map((item) => String(item.product)));
+    const savedIds = req.user?.wishlist ?? [];
+    const signalIds = [...new Set([...savedIds.map((id) => String(id)), ...purchasedIds])];
+
+    const [signals, candidates] = await Promise.all([
+      signalIds.length
+        ? Product.find({ _id: { $in: signalIds }, status: "approved" })
+            .select("categoryName tags")
+            .lean()
+        : Promise.resolve([]),
+      Product.find({
+        status: "approved",
+        ...(signalIds.length ? { _id: { $nin: signalIds } } : {}),
+        ...(buyerId ? { seller: { $ne: buyerId } } : {}),
+      })
+        .sort({ totalSales: -1, ratingAvg: -1, createdAt: -1 })
+        .limit(80)
+        .select("-fileKey -rejectionReason -description")
+        .lean(),
+    ]);
+
+    const categoryWeights = new Map<string, number>();
+    const tagWeights = new Map<string, number>();
+    for (const product of signals) {
+      const weight = savedIds.some((id) => String(id) === String(product._id)) ? 3 : 2;
+      const category = product.categoryName?.trim().toLowerCase();
+      if (category) categoryWeights.set(category, (categoryWeights.get(category) ?? 0) + weight);
+      for (const tag of product.tags ?? []) {
+        const normalizedTag = tag.trim().toLowerCase();
+        if (normalizedTag) tagWeights.set(normalizedTag, (tagWeights.get(normalizedTag) ?? 0) + weight);
+      }
+    }
+
+    const personalized = candidates
+      .map((product) => {
+        const categoryScore = categoryWeights.get(product.categoryName?.trim().toLowerCase()) ?? 0;
+        const tagScore = (product.tags ?? []).reduce(
+          (total, tag) => total + (tagWeights.get(tag.trim().toLowerCase()) ?? 0),
+          0
+        );
+        const interestScore = categoryScore * 4 + tagScore * 2;
+        return {
+          product,
+          interestScore,
+          score: interestScore + (product.ratingAvg ?? 0) * 0.25 + Math.min(product.totalSales ?? 0, 40) * 0.03,
+        };
+      })
+      .filter((entry) => entry.interestScore > 0)
+      .sort((a, b) => b.score - a.score)
+      .slice(0, limit);
+
+    const hasPersonalizedMatches = personalized.length > 0;
+    const products = hasPersonalizedMatches
+      ? personalized.map(({ product }) => product)
+      : candidates.slice(0, limit);
+    const interests = [...categoryWeights.keys()].slice(0, 2);
+
+    res.json({
+      success: true,
+      source: hasPersonalizedMatches ? "personalized" : "popular",
+      reason: hasPersonalizedMatches
+        ? `Matched to your saved products and purchases${interests.length ? ` in ${interests.join(" and ")}` : ""}.`
+        : signalIds.length
+          ? "No close matches yet — here are popular picks to explore."
+          : "Save a few products or make a purchase to build your personal picks.",
+      products,
+    });
+  })
+);
