@@ -300,3 +300,302 @@ async function main() {
       tags: ["admin", "ecommerce", "react", "dashboard"],
       fileType: "ZIP",
       short: "Admin template with products, orders, customers and analytics views.",
+      desc: "A complete admin experience for commerce teams — inventory tables, order pipelines, customer segmentation and revenue charts, all wired to mock APIs.",
+      sales: 121,
+      days: 88,
+    },
+    {
+      name: "Mobile Banking App UI Kit",
+      cat: "ui-kits",
+      seller: seller3,
+      price: 44,
+      discount: 31,
+      tags: ["mobile", "fintech", "ui-kit", "figma"],
+      fileType: "FIG",
+      short: "90 fintech screens: onboarding, transfers, cards and insights.",
+      desc: "Design a banking product in a weekend. Includes biometric onboarding, card management, transfers, budgeting insights and a complete component library.",
+      sales: 173,
+      days: 130,
+    },
+    {
+      name: "React Component Library Source",
+      cat: "source-code",
+      seller: seller1,
+      price: 69,
+      tags: ["react", "components", "typescript", "storybook"],
+      fileType: "ZIP",
+      short: "48 accessible React components with Storybook and tests.",
+      desc: "A headless, accessible component library: forms, menus, dialogs, tables and charts — written in TypeScript, documented in Storybook, covered by tests.",
+      sales: 92,
+      days: 66,
+    },
+    {
+      name: "Watercolor Botanical Illustrations",
+      cat: "graphics",
+      seller: seller3,
+      price: 22,
+      discount: 16,
+      tags: ["watercolor", "botanical", "png", "art"],
+      fileType: "PNG",
+      short: "30 scanned watercolor botanical elements with transparent backgrounds.",
+      desc: "Hand-painted watercolor leaves, flowers and branches scanned at 300 DPI and cleaned for transparent compositing — perfect for packaging and print.",
+      sales: 47,
+      days: 34,
+    },
+    {
+      name: "Product Management Fundamentals",
+      cat: "ebooks",
+      seller: seller1,
+      price: 21,
+      tags: ["product", "ebook", "roadmap", "pdf"],
+      fileType: "PDF",
+      short: "From discovery to launch: a practical PM field guide.",
+      desc: "Frameworks for discovery, prioritisation, roadmapping and stakeholder alignment — drawn from 40+ real product launches.",
+      sales: 139,
+      days: 140,
+    },
+    {
+      name: "Quarterly Business Review Deck",
+      cat: "presentations",
+      seller: seller2,
+      price: 26,
+      discount: 18,
+      tags: ["business", "qbr", "slides", "report"],
+      fileType: "PPTX",
+      short: "Clean QBR template with KPI tables and trend visuals.",
+      desc: "Impress your stakeholders with a structured QBR: objectives, KPI scorecards, wins/misses, and next-quarter plans in a clean editable deck.",
+      sales: 66,
+      days: 25,
+    },
+    {
+      name: "Gradient Mesh Backgrounds Vol. 2",
+      cat: "graphics",
+      seller: seller1,
+      price: 12,
+      tags: ["gradient", "background", "mesh", "abstract"],
+      fileType: "PNG",
+      short: "40 abstract mesh gradients in 4K resolution.",
+      desc: "Soft, modern mesh gradients rendered in 4K — ideal for hero sections, app backgrounds and social posts.",
+      sales: 289,
+      days: 55,
+      status: "pending",
+    },
+    {
+      name: "Todo App Starter (Unfinished)",
+      cat: "source-code",
+      seller: seller3,
+      price: 9,
+      tags: ["todo", "starter"],
+      fileType: "ZIP",
+      short: "Basic todo starter kit.",
+      desc: "A simple todo application starter with local state only. Submitted for review.",
+      sales: 0,
+      days: 5,
+      status: "pending",
+    },
+    {
+      name: "Generic Resume Template",
+      cat: "presentations",
+      seller: seller2,
+      price: 8,
+      tags: ["resume", "cv"],
+      fileType: "DOCX",
+      short: "Single-column resume template.",
+      desc: "A plain resume template that duplicates an existing listing.",
+      sales: 0,
+      days: 8,
+      status: "rejected",
+    },
+  ];
+
+  const products = await Product.insertMany(
+    defs.map((d, i) => {
+      const category = cat(d.cat);
+      const slug = `demo-${i + 1}`;
+      return {
+        name: d.name,
+        seller: d.seller._id,
+        category: category._id,
+        categoryName: category.name,
+        shortDescription: d.short,
+        description: d.desc,
+        thumbnail: img(slug, 800, 600),
+        previews: [img(`${slug}-b`, 800, 450), img(`${slug}-c`, 800, 450)],
+        fileKey: demoFile(slug, d.name),
+        fileName: `${d.name.replace(/[^a-z0-9]+/gi, "-").toLowerCase()}.${d.fileType.toLowerCase()}`,
+        price: d.price,
+        discountPrice: d.discount ?? null,
+        tags: d.tags,
+        fileType: d.fileType,
+        fileSize: `${(2 + (i % 9))}.${i % 10} MB`,
+        status: d.status ?? "approved",
+        rejectionReason: d.status === "rejected" ? "Duplicates an existing marketplace listing." : "",
+        totalSales: d.sales,
+        sellerName: d.seller.name,
+        createdAt: daysAgo(d.days),
+        updatedAt: daysAgo(Math.max(1, d.days - 10)),
+      };
+    })
+  );
+
+  /* ---------- orders (spread over 6 months for charts) ---------- */
+  console.log("[seed] orders…");
+  const approved = products.filter((p) => p.status === "approved");
+  const orderDefs: Array<{ buyer: typeof buyer1; picks: Array<[number, number]>; days: number; status?: "pending" | "failed" }> = [
+    { buyer: buyer1, picks: [[0, 1], [2, 1]], days: 130 },
+    { buyer: buyer2, picks: [[4, 1], [6, 2]], days: 110 },
+    { buyer: buyer3, picks: [[1, 1]], days: 82 },
+    { buyer: buyer1, picks: [[8, 1], [11, 1]], days: 64 },
+    { buyer: buyer2, picks: [[9, 1], [13, 1]], days: 41 },
+    { buyer: buyer3, picks: [[3, 1], [7, 1]], days: 27 },
+    { buyer: buyer1, picks: [[5, 1]], days: 12 },
+    { buyer: buyer2, picks: [[10, 1], [12, 1]], days: 3 },
+    { buyer: buyer3, picks: [[0, 1]], days: 1, status: "pending" },
+    { buyer: buyer1, picks: [[2, 1]], days: 2, status: "failed" },
+  ];
+
+  const orders = [];
+  let orderSeq = 0;
+  for (const def of orderDefs) {
+    const items = def.picks.map(([idx, qty]) => {
+      const p = approved[idx % approved.length];
+      const effective = p.discountPrice && p.discountPrice > 0 ? p.discountPrice : p.price;
+      const gross = Math.round(effective * qty * 100) / 100;
+      const commission = Math.round(gross * PLATFORM_COMMISSION_RATE * 100) / 100;
+      return {
+        product: p._id,
+        seller: p.seller,
+        title: p.name,
+        thumbnail: p.thumbnail,
+        price: p.price,
+        discountPrice: p.discountPrice ?? null,
+        quantity: qty,
+        gross,
+        commission,
+        net: Math.round((gross - commission) * 100) / 100,
+      };
+    });
+    const total = Math.round(items.reduce((s, i) => s + i.gross, 0) * 100) / 100;
+    const subtotal = Math.round(items.reduce((s, i) => s + i.price * i.quantity, 0) * 100) / 100;
+    orderSeq += 1;
+
+    const paid = !def.status || def.status === "pending";
+    const order = await Order.create({
+      buyer: def.buyer._id,
+      items,
+      subtotal,
+      discount: Math.max(0, Math.round((subtotal - total) * 100) / 100),
+      total,
+      currency: "usd",
+      status: def.status === "pending" ? "pending" : def.status === "failed" ? "failed" : "paid",
+      orderNumber: `PM-SEED${String(orderSeq).padStart(4, "0")}`,
+      payment: {
+        gateway: "stripe",
+        paymentIntentId: `pi_seed_${orderSeq}_${Date.now().toString(36)}`,
+        transactionId: `pi_seed_${orderSeq}`,
+        status: def.status === "failed" ? "failed" : paid ? "paid" : "unpaid",
+        paidAt: paid ? daysAgo(def.days) : null,
+        cardBrand: "visa",
+        last4: "4242",
+      },
+      createdAt: daysAgo(def.days),
+      updatedAt: daysAgo(def.days),
+    });
+    orders.push(order);
+  }
+
+  /* ---------- reviews (from buyers who actually paid) ---------- */
+  console.log("[seed] reviews…");
+  const paidOrders = orders.filter((o) => o.status === "paid");
+  const reviewDefs: Array<{ orderIdx: number; itemIdx: number; rating: number; comment: string; days: number }> = [
+    { orderIdx: 0, itemIdx: 0, rating: 5, comment: "Exactly what our launch needed — the sections dropped straight into our stack.", days: 118 },
+    { orderIdx: 0, itemIdx: 1, rating: 5, comment: "The component quality is outstanding and the docs are genuinely useful.", days: 117 },
+    { orderIdx: 1, itemIdx: 0, rating: 4, comment: "Beautiful ebook, practical templates. Wanted a couple more case studies.", days: 100 },
+    { orderIdx: 1, itemIdx: 1, rating: 5, comment: "Icon consistency is perfect for our design system. Great value.", days: 99 },
+    { orderIdx: 2, itemIdx: 0, rating: 5, comment: "Saved us at least two weeks of dashboard design work.", days: 78 },
+    { orderIdx: 3, itemIdx: 0, rating: 4, comment: "Solid admin template. A few charts needed tweaking but support replied fast.", days: 60 },
+    { orderIdx: 4, itemIdx: 0, rating: 5, comment: "The banking flows are thoughtful — onboarding alone was worth the price.", days: 38 },
+    { orderIdx: 5, itemIdx: 1, rating: 5, comment: "Font renders beautifully at display sizes. Web fonts worked first try.", days: 24 },
+    { orderIdx: 6, itemIdx: 0, rating: 4, comment: "Clear storytelling structure. Used it for our seed deck.", days: 10 },
+    { orderIdx: 7, itemIdx: 1, rating: 5, comment: "Watercolor assets are gorgeous and the cutouts are clean.", days: 2 },
+  ];
+
+  for (const rd of reviewDefs) {
+    const order = paidOrders[rd.orderIdx];
+    if (!order) continue;
+    const item = order.items[rd.itemIdx];
+    if (!item) continue;
+    const buyer = await User.findById(order.buyer);
+    if (!buyer) continue;
+    await Review.create({
+      product: item.product,
+      reviewer: buyer._id,
+      rating: rd.rating,
+      comment: rd.comment,
+      reviewerName: buyer.name,
+      productName: item.title,
+      createdAt: daysAgo(rd.days),
+      updatedAt: daysAgo(rd.days),
+    });
+  }
+
+  /* ---------- seller applications ---------- */
+  console.log("[seed] seller applications…");
+  await SellerApplication.insertMany([
+    {
+      user: pendingBuyer._id,
+      storeName: "Farhana's UI Studio",
+      storeDescription: "I design calm, accessible interfaces for fintech and health products and want to share my kits with the world.",
+      contactPhone: "+8801799887766",
+      website: "https://farhana.design",
+      status: "pending",
+      createdAt: daysAgo(2),
+    },
+    {
+      user: buyer3._id,
+      storeName: "Imran Code Works",
+      storeDescription: "Full-stack developer packaging production-grade starters and utilities for indie hackers.",
+      contactPhone: "+8801611223344",
+      status: "rejected",
+      reviewNote: "Portfolio link does not show original work yet — please reapply with samples.",
+      reviewedBy: admin._id,
+      reviewedAt: daysAgo(4),
+      createdAt: daysAgo(9),
+    },
+    {
+      user: seller1._id,
+      storeName: "Nebula Studio",
+      storeDescription: "Template studio crafting high-converting landing pages and dashboard systems since 2021.",
+      contactPhone: "+8801555667788",
+      website: "https://nebula.studio",
+      status: "approved",
+      reviewedBy: admin._id,
+      reviewedAt: daysAgo(120),
+      createdAt: daysAgo(122),
+    },
+  ]);
+
+  /* ---------- recompute denormalized ratings ---------- */
+  console.log("[seed] recomputing ratings…");
+  for (const p of products) await recomputeProductRating(p._id);
+
+  /* ---------- summary ---------- */
+  const counts = {
+    users: await User.countDocuments(),
+    categories: await Category.countDocuments(),
+    products: await Product.countDocuments(),
+    orders: await Order.countDocuments(),
+    reviews: await Review.countDocuments(),
+    applications: await SellerApplication.countDocuments(),
+  };
+  console.log("[seed] done ✅", counts);
+  console.log("[seed] Demo accounts initialized. See the server README for development credentials.");
+
+  await disconnectDB();
+}
+
+main().catch(async (error) => {
+  console.error("[seed] failed:", error);
+  await disconnectDB();
+  process.exit(1);
+});
