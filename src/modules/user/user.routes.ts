@@ -62,3 +62,47 @@ userRouter.put(
 /* Wishlist (embedded in the user document — no extra collection)      */
 /* ------------------------------------------------------------------ */
 
+userRouter.get(
+  "/wishlist",
+  verifyToken,
+  catchAsync(async (req: Request, res: Response) => {
+    const user = await User.findById(req.user!._id).select("wishlist").lean();
+    const ids = (user?.wishlist ?? []) as never[];
+    const products = await Product.find({
+      _id: { $in: ids },
+      status: "approved",
+    })
+      .select("-fileKey -rejectionReason -description")
+      .lean();
+    res.json({ success: true, products, total: products.length });
+  })
+);
+
+userRouter.post(
+  "/wishlist/:productId",
+  verifyToken,
+  catchAsync(async (req: Request, res: Response) => {
+    const { productId } = req.params;
+    const product = await Product.findOne({ _id: productId, status: "approved" }).select("_id");
+    if (!product) throw ApiError.notFound("Product not found");
+
+    const user = await User.findById(req.user!._id);
+    if (!user) throw ApiError.notFound("User not found");
+
+    const already = user.wishlist.some((w) => String(w) === productId);
+    if (already) throw ApiError.conflict("Already in your wishlist.");
+
+    user.wishlist.push(product._id);
+    await user.save();
+    res.status(201).json({ success: true, message: "Added to wishlist.", wishlist: user.wishlist });
+  })
+);
+
+userRouter.delete(
+  "/wishlist/:productId",
+  verifyToken,
+  catchAsync(async (req: Request, res: Response) => {
+    await User.updateOne({ _id: req.user!._id }, { $pull: { wishlist: req.params.productId } });
+    res.json({ success: true, message: "Removed from wishlist." });
+  })
+);
