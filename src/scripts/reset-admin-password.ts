@@ -64,3 +64,44 @@ async function main() {
 
   await connectDB();
 
+  const userCollection = mongoose.connection.collection("user");
+  const admin = await userCollection.findOne(
+    { email: ADMIN_EMAIL },
+    { projection: { _id: 1, role: 1 } }
+  );
+  if (!admin || String(admin.role).toLowerCase() !== "admin") {
+    throw new Error(`Admin account ${ADMIN_EMAIL} was not found.`);
+  }
+
+  const userId = String(admin._id);
+  const accountCollection = mongoose.connection.collection("account");
+  const credentialAccount = await accountCollection.findOne({
+    userId,
+    accountId: userId,
+    providerId: "credential",
+  });
+  if (!credentialAccount) throw new Error("This admin account has no email/password credential to reset.");
+
+  const passwordHash = await hashPassword(password);
+  const result = await accountCollection.updateOne(
+    { _id: credentialAccount._id },
+    { $set: { password: passwordHash, updatedAt: new Date() } }
+  );
+  if (result.matchedCount !== 1) throw new Error("Could not update the admin credential.");
+
+  const roleResult = await userCollection.updateOne({ _id: admin._id }, { $set: { role: "admin" } });
+  if (roleResult.matchedCount !== 1) throw new Error("Could not normalize the admin role.");
+
+  await mongoose.connection.collection("session").deleteMany({ userId });
+  console.log(`Password reset for ${ADMIN_EMAIL}. Sign in with the new password.`);
+}
+
+main()
+  .catch((error: unknown) => {
+    const message = error instanceof Error ? error.message : "Unexpected error.";
+    console.error("[admin-reset] failed:", message);
+    process.exitCode = 1;
+  })
+  .finally(async () => {
+    await disconnectDB();
+  });
