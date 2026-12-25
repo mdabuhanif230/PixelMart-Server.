@@ -52,3 +52,39 @@ export async function connectDB(): Promise<boolean> {
   mongoose.set("bufferCommands", false);
   registerConnectionListeners();
 
+  connectionAttempt = (async () => {
+    try {
+      await mongoose.connect(env.mongodbUri, { autoIndex: true, serverSelectionTimeoutMS: 8000 });
+      connected = true;
+      clearRetryTimer();
+      console.log(`[db] MongoDB connected: ${mongoose.connection.name}`);
+      return true;
+    } catch (error) {
+      connected = false;
+      const message = error instanceof Error ? error.message : String(error);
+      console.error(`[db] MongoDB connection failed: ${message}`);
+      console.warn("[db] API will run in degraded mode; database operations may fail.");
+      scheduleReconnect();
+      return false;
+    } finally {
+      connectionAttempt = null;
+    }
+  })();
+
+  return connectionAttempt;
+}
+
+export async function disconnectDB(): Promise<void> {
+  disconnecting = true;
+  clearRetryTimer();
+  try {
+    await mongoose.disconnect();
+  } finally {
+    connected = false;
+    disconnecting = false;
+  }
+}
+
+export function getDB() {
+  return mongoose.connection;
+}
