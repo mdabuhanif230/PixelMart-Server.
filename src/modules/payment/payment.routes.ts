@@ -89,3 +89,60 @@ paymentRouter.get(
       Order.countDocuments(filter),
     ]);
 
+    res.json({
+      success: true,
+      payments: orders.map((o) => ({
+        _id: String(o._id),
+        transactionId: o.payment.paymentIntentId || o.payment.transactionId || "-",
+        orderNumber: o.orderNumber,
+        buyer: o.buyer,
+        gateway: o.payment.gateway,
+        amount: o.total,
+        currency: o.currency,
+        status: o.payment.status,
+        orderStatus: o.status,
+        cardBrand: o.payment.cardBrand,
+        last4: o.payment.last4,
+        validatedAt: o.payment.paidAt ?? null,
+        createdAt: o.createdAt,
+        itemCount: o.items.length,
+      })),
+      pagination: { total, page, limit, totalPages: Math.max(1, Math.ceil(total / limit)) },
+    });
+  })
+);
+
+/** GET /api/payments/:transactionId — gateway validation detail for support */
+paymentRouter.get(
+  "/:transactionId",
+  verifyToken,
+  verifyAdmin,
+  catchAsync(async (req: Request, res: Response) => {
+    const order = await Order.findOne({
+      $or: [{ "payment.paymentIntentId": req.params.transactionId }, { "payment.transactionId": req.params.transactionId }],
+    })
+      .populate("buyer", "name email")
+      .lean();
+
+    if (!order) return res.status(404).json({ success: false, message: "Transaction not found." });
+
+    let gatewayDetail: unknown = null;
+    if (stripeConfigured() && order.payment.paymentIntentId) {
+      try {
+        const intent = await getStripe().paymentIntents.retrieve(order.payment.paymentIntentId);
+        gatewayDetail = {
+          id: intent.id,
+          status: intent.status,
+          amount: intent.amount,
+          currency: intent.currency,
+          created: intent.created,
+          receipt_email: intent.receipt_email,
+        };
+      } catch (error) {
+        gatewayDetail = { error: String(error) };
+      }
+    }
+
+    res.json({ success: true, payment: { order, gatewayDetail } });
+  })
+);
