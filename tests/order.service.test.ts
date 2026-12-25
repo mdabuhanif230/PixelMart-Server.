@@ -60,3 +60,38 @@ describe("checkout & commission math", () => {
     expect(item.net).toBe(72);
   });
 
+  it("rejects an empty cart", async () => {
+    await expect(createCheckoutSession(buyerId, [])).rejects.toMatchObject({ statusCode: 400 });
+  });
+
+  it("rejects buying your own product", async () => {
+    await expect(createCheckoutSession(sellerId, [{ productId }])).rejects.toMatchObject({
+      statusCode: 400,
+      message: expect.stringContaining("own product"),
+    });
+  });
+
+  it("rejects unavailable products", async () => {
+    await Product.updateOne({ _id: productId }, { status: "pending" });
+    await expect(createCheckoutSession(buyerId, [{ productId }])).rejects.toMatchObject({ statusCode: 400 });
+  });
+
+  it("marks an order paid exactly once (idempotent)", async () => {
+    const { order } = await createCheckoutSession(buyerId, [{ productId }]);
+    const first = await markOrderPaid(String(order._id), { paymentIntentId: "pi_test_1" });
+    expect(first?.status).toBe("paid");
+
+    // Replaying the webhook must not overwrite payment info or credit sales twice.
+    const again = await markOrderPaid(String(order._id), { paymentIntentId: "pi_replayed" });
+    expect(again?.status).toBe("paid");
+    expect(again?.payment.paymentIntentId).toBe("pi_test_1");
+
+    const product = await Product.findById(productId);
+    expect(product?.totalSales).toBe(1);
+    expect(mongoose.isValidObjectId(String(order._id))).toBe(true);
+    const buyer = await User.findById(buyerId);
+    const seller = await User.findById(sellerId);
+    expect(buyer?.notifications).toHaveLength(1);
+    expect(seller?.notifications).toHaveLength(1);
+  });
+});
