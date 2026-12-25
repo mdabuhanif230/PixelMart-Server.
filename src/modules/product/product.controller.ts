@@ -244,3 +244,137 @@ export const updateMyProduct = catchAsync(async (req: Request, res: Response) =>
     if (fields.fileType !== undefined) product.fileType = fields.fileType;
     if (fields.fileSize !== undefined) product.fileSize = fields.fileSize;
 
+    const newFile = files?.file?.[0];
+    if (newFile) {
+      if (product.fileKey) fs.unlink(path.join(PRIVATE_DIR, product.fileKey), () => undefined);
+      product.fileKey = path.basename(newFile.path);
+      product.fileName = newFile.originalname;
+    }
+    const thumb = files?.thumbnail?.[0];
+    if (thumb) product.thumbnail = localUrl(thumb)!;
+    const previews = files?.previews;
+    if (previews?.length) {
+      product.previews = previews.map((p) => `/uploads/${p.filename}`);
+    }
+
+    if (keyChanged && product.status === "approved") {
+      product.status = "pending";
+      product.rejectionReason = "";
+    }
+
+    await product.save();
+    res.json({
+      success: true,
+      message:
+        keyChanged && product.status === "pending"
+          ? "Product updated — re-submitted for admin approval."
+          : "Product updated.",
+      product: serializeProduct(product.toObject()),
+    });
+  } catch (error) {
+    cleanupProductFiles(files);
+    throw error;
+  }
+});
+
+/** DELETE /api/seller/products/:id — products with sales are archived, others hard-deleted */
+export const deleteMyProduct = catchAsync(async (req: Request, res: Response) => {
+  const product = await Product.findOne({ _id: req.params.id, seller: req.user!._id });
+  if (!product) throw ApiError.notFound("Product not found");
+
+  if (product.totalSales > 0) {
+    product.status = "archived";
+    await product.save();
+    return res.json({ success: true, message: "Product with sales was archived instead of deleted." });
+  }
+
+  await product.deleteOne();
+  if (product.fileKey) fs.unlink(path.join(PRIVATE_DIR, product.fileKey), () => undefined);
+  res.json({ success: true, message: "Product deleted." });
+});
+
+/* ------------------------------------------------------------------ */
+/* Admin moderation                                                    */
+/* ------------------------------------------------------------------ */
+
+/** GET /api/admin/products — every status, searchable, paginated */
+export const adminGetProducts = catchAsync(async (req: Request, res: Response) => {
+  const { page, limit } = pagination(req, 15, 50);
+  const filter: Record<string, unknown> = {};
+  if (req.query.status && req.query.status !== "all") filter.status = req.query.status;
+  if (req.query.q) filter.name = { $regex: String(req.query.q), $options: "i" };
+  if (req.query.category) filter.category = new Types.ObjectId(String(req.query.category));
+
+  const [items, total, byStatus] = await Promise.all([
+    Product.find(filter)
+      .sort({ createdAt: -1 })
+      .skip((page - 1) * limit)
+      .limit(limit)
+      .select("-fileKey -description")
+      .populate("seller", "name email")
+      .lean(),
+    Product.countDocuments(filter),
+    Product.aggregate([{ $group: { _id: "$status", count: { $sum: 1 } } }]),
+  ]);
+
+  res.json({
+    success: true,
+    products: items.map((p) => ({ ...serializeProduct(p), seller: p.seller })),
+    pagination: { total, page, limit, totalPages: Math.max(1, Math.ceil(total / limit)) },
+    byStatus,
+  });
+});
+
+const moderationSchema = z.object({
+  status: z.enum(["approved", "rejected", "archived", "pending"]),
+  rejectionReason: z.string().max(500).optional(),
+});
+
+/** PATCH /api/admin/products/:id/status — approve / reject (reason required) / archive */
+export const adminModerateProduct = catchAsync(async (req: Request, res: Response) => {
+  const body = moderationSchema.parse(req.body);
+  const product = await Product.findById(req.params.id);
+  if (!product) throw ApiError.notFound("Product not found");
+
+  if (body.status === "rejected" && !body.rejectionReason?.trim()) {
+    throw ApiError.badRequest("A rejection reason is required.");
+  }
+
+  product.status = body.status;
+  product.rejectionReason = body.status === "rejected" ? body.rejectionReason!.trim() : "";
+  await product.save();
+
+  // Optional 5 — notify verified buyers when an approved product they own is updated.
+  if (body.status === "approved") {
+    const buyers = await Order.distinct("buyer", {
+      status: "paid",
+      "items.product": product._id,
+    });
+    if (buyers.length) {
+      await addNotifications(
+        buyers.map((buyer) => ({
+          recipient: String(buyer),
+          title: "Product update available",
+          message: `${product.name} was updated — your copy is ready to re-download.`,
+          type: "product" as const,
+          href: "/dashboard/buyer/purchases",
+        }))
+      );
+    }
+  }
+
+  res.json({
+    success: true,
+    message: `Product ${body.status}.`,
+    product: serializeProduct(product.toObject()),
+  });
+});
+
+/** GET /api/admin/products/:id — full detail for the moderation drawer */
+export const adminGetProduct = catchAsync(async (req: Request, res: Response) => {
+  const product = await Product.findById(req.params.id)
+    .populate("seller", "name email image role")
+    .lean();
+  if (!product) throw ApiError.notFound("Product not found");
+  res.json({ success: true, product: serializeProduct(product) });
+});
