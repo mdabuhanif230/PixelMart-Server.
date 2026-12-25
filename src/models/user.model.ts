@@ -38,3 +38,45 @@ export interface IUser {
   updatedAt: Date;
 }
 
+const userNotificationSchema = new Schema<IUserNotification>(
+  {
+    title: { type: String, required: true, trim: true, maxlength: 120 },
+    message: { type: String, required: true, trim: true, maxlength: 500 },
+    type: {
+      type: String,
+      enum: ["info", "success", "warning", "order", "application", "product"],
+      default: "info",
+    },
+    href: { type: String, default: "", maxlength: 300 },
+    read: { type: Boolean, default: false },
+    createdAt: { type: Date, default: Date.now },
+    updatedAt: { type: Date, default: Date.now },
+  },
+  { timestamps: false }
+);
+
+const userSchema = new Schema<IUser>(
+  {
+    name: { type: String, required: true, trim: true },
+    email: { type: String, required: true, unique: true, lowercase: true, trim: true },
+    image: { type: String, default: "" },
+    emailVerified: { type: Boolean, default: false },
+    role: { type: String, enum: ["admin", "seller", "buyer"], default: "buyer" },
+    isBlocked: { type: Boolean, default: false },
+    bio: { type: String, default: "", maxlength: 500 },
+    phone: { type: String, default: "", maxlength: 30 },
+    wishlist: [{ type: Schema.Types.ObjectId, ref: "Product" }],
+    notifications: { type: [userNotificationSchema], default: [] },
+  },
+  {
+    // Better Auth (mongodb adapter) owns this collection's timestamps
+    timestamps: true,
+    collection: "user",
+    strict: false,
+  }
+);
+
+userSchema.index({ role: 1 });
+userSchema.index({ createdAt: -1 });
+
+export const User = model<IUser>("User", userSchema);
