@@ -90,3 +90,59 @@ export async function queryProducts(query: ProductQuery) {
   };
 }
 
+/** Home — 6 approved products, MongoDB .limit(6) */
+export async function featuredProducts(limit = 6) {
+  return Product.find({ status: "approved" })
+    .sort({ ratingAvg: -1, totalSales: -1, createdAt: -1 })
+    .limit(limit)
+    .select("-fileKey -rejectionReason -description")
+    .lean();
+}
+
+/** Home — popularity metric = totalSales */
+export async function trendingProducts(limit = 6) {
+  return Product.find({ status: "approved" })
+    .sort({ totalSales: -1, ratingAvg: -1 })
+    .limit(limit)
+    .select("-fileKey -rejectionReason -description")
+    .lean();
+}
+
+export async function recentProducts(limit = 6) {
+  return Product.find({ status: "approved" })
+    .sort({ createdAt: -1 })
+    .limit(limit)
+    .select("-fileKey -rejectionReason -description")
+    .lean();
+}
+
+export async function bestSellingProducts(limit = 6) {
+  return Product.find({ status: "approved", totalSales: { $gt: 0 } })
+    .sort({ totalSales: -1 })
+    .limit(limit)
+    .select("-fileKey -rejectionReason -description")
+    .lean();
+}
+
+/** Recompute denormalized rating fields after any review write. */
+export async function recomputeProductRating(productId: Types.ObjectId | string) {
+  const [agg] = await Review.aggregate([
+    { $match: { product: new Types.ObjectId(String(productId)), isRemoved: false } },
+    { $group: { _id: "$product", avg: { $avg: "$rating" }, count: { $sum: 1 } } },
+  ]);
+  await Product.findByIdAndUpdate(productId, {
+    ratingAvg: agg ? Math.round(agg.avg * 10) / 10 : 0,
+    ratingCount: agg ? agg.count : 0,
+  });
+}
+
+export function serializeProduct(product: unknown) {
+  const p = product as Record<string, unknown> & { _id: unknown };
+  return {
+    ...p,
+    _id: String(p._id),
+    seller: p.seller ? String(p.seller) : p.seller,
+    category: p.category ? String(p.category) : p.category,
+    discountPrice: p.discountPrice ?? null,
+  };
+}
