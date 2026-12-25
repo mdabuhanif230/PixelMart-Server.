@@ -9,6 +9,8 @@ import { ApiError } from "../../utils/ApiError";
 import { catchAsync } from "../../utils/catchAsync";
 import { pagination } from "../../utils/query";
 import { PRIVATE_DIR, UPLOADS_DIR } from "../../middleware/upload";
+import { addNotifications } from "../notification/notification.service";
+import { Order } from "../../models/order.model";
 import {
   bestSellingProducts,
   featuredProducts,
@@ -341,6 +343,25 @@ export const adminModerateProduct = catchAsync(async (req: Request, res: Respons
   product.status = body.status;
   product.rejectionReason = body.status === "rejected" ? body.rejectionReason!.trim() : "";
   await product.save();
+
+  // Optional 5 — notify verified buyers when an approved product they own is updated.
+  if (body.status === "approved") {
+    const buyers = await Order.distinct("buyer", {
+      status: "paid",
+      "items.product": product._id,
+    });
+    if (buyers.length) {
+      await addNotifications(
+        buyers.map((buyer) => ({
+          recipient: String(buyer),
+          title: "Product update available",
+          message: `${product.name} was updated — your copy is ready to re-download.`,
+          type: "product" as const,
+          href: "/dashboard/buyer/purchases",
+        }))
+      );
+    }
+  }
 
   res.json({
     success: true,
