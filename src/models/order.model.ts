@@ -58,3 +58,34 @@ const orderItemSchema = new Schema<IOrderItem>(
   { timestamps: false }
 );
 
+const orderSchema = new Schema<IOrder>(
+  {
+    buyer: { type: Schema.Types.ObjectId, ref: "User", required: true },
+    items: { type: [orderItemSchema], validate: (v: IOrderItem[]) => v.length > 0 } as never,
+    subtotal: { type: Number, required: true, min: 0 },
+    discount: { type: Number, default: 0, min: 0 },
+    couponCode: { type: String, default: null },
+    total: { type: Number, required: true, min: 0 },
+    currency: { type: String, default: "usd" },
+    status: { type: String, enum: ["pending", "paid", "failed", "cancelled"], default: "pending" },
+    payment: {
+      gateway: { type: String, enum: ["stripe"], default: "stripe" },
+      paymentIntentId: { type: String, default: "" },
+      transactionId: { type: String, default: "" },
+      status: { type: String, enum: ["unpaid", "paid", "failed", "refunded"], default: "unpaid" },
+      paidAt: { type: Date, default: null },
+      cardBrand: { type: String, default: "" },
+      last4: { type: String, default: "" },
+    },
+    orderNumber: { type: String, required: true, unique: true },
+  },
+  { timestamps: true }
+);
+
+// ---- Challenge 3: indexes for dashboards & lookups ----
+orderSchema.index({ buyer: 1, createdAt: -1 });
+orderSchema.index({ status: 1, createdAt: -1 });
+orderSchema.index({ "payment.paymentIntentId": 1 });
+orderSchema.index({ "items.seller": 1, status: 1, createdAt: -1 });
+
+export const Order = model<IOrder>("Order", orderSchema);
