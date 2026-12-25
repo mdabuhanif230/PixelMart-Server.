@@ -36,3 +36,40 @@ afterEach(() => {
   env.geminiApiKey = "";
 });
 
+describe("POST /api/ai/recommend", () => {
+  it("uses Gemini when available and returns the model used", async () => {
+    env.aiApiKey = "";
+    env.geminiApiKey = "test-gemini-key";
+    const fetchMock = vi.fn(async () =>
+      new Response(
+        JSON.stringify({
+          candidates: [
+            { content: { parts: [{ text: JSON.stringify({ ids: [productId], reason: "Matches fintech dashboards." }) }] } },
+          ],
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } }
+      )
+    );
+    vi.stubGlobal("fetch", fetchMock);
+
+    const res = await request(app).post("/api/ai/recommend").send({ query: "finance dashboard", limit: 3 });
+
+    expect(res.status).toBe(200);
+    expect(res.body.source).toBe("ai");
+    expect(res.body.model).toBe(env.geminiModel);
+    expect(res.body.products.map((p: { _id: string }) => p._id)).toEqual([productId]);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("degrades gracefully to local ranking when no AI key is configured", async () => {
+    env.aiApiKey = "";
+    env.geminiApiKey = "";
+
+    const res = await request(app).post("/api/ai/recommend").send({ query: "finance dashboard", limit: 3 });
+
+    expect(res.status).toBe(200);
+    expect(res.body.source).toBe("local");
+    expect(res.body.model).toBeNull();
+    expect(res.body.products.map((p: { _id: string }) => p._id)).toEqual([productId]);
+  });
+});
