@@ -68,3 +68,55 @@ adminRouter.get(
 
 const roleSchema = z.object({ role: z.enum(["admin", "seller", "buyer"]) });
 
+/** PATCH /api/admin/users/:id/role — change role within the three allowed roles */
+adminRouter.patch(
+  "/users/:id/role",
+  verifyToken,
+  verifyAdmin,
+  catchAsync(async (req: Request, res: Response) => {
+    const { role } = roleSchema.parse(req.body);
+    const targetId = req.params.id;
+    const target = await User.findById(targetId);
+    if (!target) throw ApiError.notFound("User not found");
+
+    // never allow demoting or removing the last active admin
+    if (target.role === "admin" && role !== "admin" && (await activeAdminCount(String(target._id))) === 0) {
+      throw ApiError.badRequest("Cannot demote the last active admin account.");
+    }
+
+    target.role = role;
+    await target.save();
+
+    res.json({ success: true, message: `${target.name} is now ${role}.`, user: { ...target.toObject(), wishlist: undefined } });
+  })
+);
+
+const blockSchema = z.object({ blocked: z.boolean(), reason: z.string().max(300).optional() });
+
+/** PATCH /api/admin/users/:id/block — blocking removes all platform access until unblocked */
+adminRouter.patch(
+  "/users/:id/block",
+  verifyToken,
+  verifyAdmin,
+  catchAsync(async (req: Request, res: Response) => {
+    const { blocked } = blockSchema.parse(req.body);
+    const target = await User.findById(req.params.id);
+    if (!target) throw ApiError.notFound("User not found");
+
+    if (target.role === "admin" && blocked && (await activeAdminCount(String(target._id))) === 0) {
+      throw ApiError.badRequest("Cannot block the last active admin account.");
+    }
+    if (String(target._id) === String(req.user!._id) && blocked) {
+      throw ApiError.badRequest("You cannot block your own account.");
+    }
+
+    target.isBlocked = blocked;
+    await target.save();
+
+    res.json({
+      success: true,
+      message: blocked ? `${target.name} has been blocked.` : `${target.name} has been unblocked.`,
+      user: { _id: String(target._id), isBlocked: target.isBlocked },
+    });
+  })
+);
