@@ -38,3 +38,25 @@ describe("persistent profile photo", () => {
     expect(hosted.status).toBe(200);
     expect(hosted.body.user.image).toBe("https://example.com/avatar.jpg");
 
+    const local = await request(app)
+      .put("/api/me")
+      .set("Authorization", `Bearer ${token}`)
+      .send({ image: "/uploads/123-avatar.jpg" });
+    expect(local.status).toBe(200);
+    expect(local.body.user.image).toBe("/uploads/123-avatar.jpg");
+  });
+
+  it("rejects non-image or oversized data URLs", async () => {
+    const badType = await request(app)
+      .put("/api/me")
+      .set("Authorization", `Bearer ${token}`)
+      .send({ image: "data:text/html;base64,PHNjcmlwdD4=" });
+    expect(badType.status).toBe(400);
+
+    const tooLarge = await request(app)
+      .put("/api/me")
+      .set("Authorization", `Bearer ${token}`)
+      .send({ image: `data:image/png;base64,${"A".repeat(1_600_000)}` });
+    expect(tooLarge.status).toBe(400);
+  });
+});
