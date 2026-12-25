@@ -64,3 +64,54 @@ export function createApp() {
     })
   );
 
+  /* ---- rate limits (AI route is the strictest) ---- */
+  const apiLimiter = rateLimit({
+    windowMs: 15 * 60 * 1000,
+    limit: 400,
+    standardHeaders: true,
+    legacyHeaders: false,
+    message: { success: false, message: "Too many requests — please slow down." },
+  });
+  const aiLimiter = rateLimit({
+    windowMs: 15 * 60 * 1000,
+    limit: 40,
+    standardHeaders: true,
+    legacyHeaders: false,
+    message: { success: false, message: "AI recommendation limit reached — try again shortly." },
+  });
+  const chatLimiter = rateLimit({
+    windowMs: 15 * 60 * 1000,
+    limit: 60,
+    standardHeaders: true,
+    legacyHeaders: false,
+    message: { success: false, message: "Chat limit reached — please try again in a few minutes." },
+  });
+
+  app.use("/api", apiLimiter);
+  app.use("/api/ai", aiLimiter);
+  app.use("/api/chatbot", chatLimiter);
+
+  /* ---- routes ---- */
+  app.use("/api/health", healthRouter);
+  app.use("/api/categories", categoryRouter);
+  app.use("/api/reviews", reviewRouter);
+  app.use("/api/orders", orderRouter);
+  app.use("/api/payments", paymentRouter);
+  app.use("/api", sellerRouter); // /applications, /creators, /admin/applications, /profile
+  app.use("/api", userRouter); // /me, /wishlist
+  app.use("/api/admin", adminRouter); // /users, /users/:id, /users/:id/role|block
+  app.use("/api/stats", statsRouter);
+  app.use("/api/notifications", notificationRouter);
+  app.use("/api/preview-rooms", previewRoomRouter);
+  app.use("/api/upload", uploadRouter);
+  app.use("/api/media", mediaRouter);
+  app.use("/api/ai", aiRouter);
+  app.use("/api/chatbot", chatbotRouter);
+  app.use("/api", productRouter); // last: /products catch-alls
+
+  /* ---- errors ---- */
+  app.use(notFoundHandler);
+  app.use(errorHandler);
+
+  return app;
+}
