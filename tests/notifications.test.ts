@@ -1,0 +1,112 @@
+import { beforeEach, describe, expect, it } from "vitest";
+import request from "supertest";
+import mongoose, { Types } from "mongoose";
+import { createApp } from "../src/app";
+import { signToken } from "../src/middleware/verifyToken";
+import { User } from "../src/models/user.model";
+import { addNotifications } from "../src/modules/notification/notification.service";
+import { migrateLegacyNotifications } from "../src/services/notification-migration.service";
+
+const app = createApp();
+let buyerToken = "";
+let buyerId = "";
+
+beforeEach(async () => {
+  await User.deleteMany({});
+  if (await mongoose.connection.db!.listCollections({ name: "notifications" }).hasNext()) {
+    await mongoose.connection.dropCollection("notifications");
+  }
+  const buyer = await User.create({ name: "Buyer", email: "buyer@test.dev", role: "buyer" });
+  buyerId = String(buyer._id);
+  buyerToken = signToken({ sub: buyerId, email: buyer.email, role: buyer.role, name: buyer.name });
+});
+
+describe("embedded notifications", () => {
+  it("returns the newest 30 notifications and counts unread items across the full list", async () => {
+    for (let index = 0; index < 31; index += 1) {
+      await addNotifications([{
+        recipient: buyerId,
+        title: `Notification ${index}`,
+        message: "Test message",
+        type: "info",
+        href: "",
+      }]);
+      if (index === 0) {
+        await User.updateOne({ _id: buyerId }, { $set: { "notifications.0.read": true } });
+      }
+      await new Promise((resolve) => setTimeout(resolve, 2));
+    }
+
+    const response = await request(app)
+      .get("/api/notifications")
+      .set("Authorization", `Bearer ${buyerToken}`);
+
+    expect(response.status).toBe(200);
+    expect(response.body.notifications).toHaveLength(30);
+    expect(response.body.notifications[0].title).toBe("Notification 30");
+    expect(response.body.unreadCount).toBe(30);
+    expect(response.body.notifications[0].recipient).toBe(buyerId);
+  });
+
+  it("marks one notification read only for its owner", async () => {
+    await addNotifications([{
+      recipient: buyerId,
+      title: "Mine",
+      message: "My notification",
+      type: "info",
+      href: "",
+    }]);
+    const buyer = await User.findById(buyerId);
+    const [notification] = buyer!.notifications;
+    const other = await User.create({
+      name: "Other buyer",
+      email: "other@test.dev",
+      role: "buyer",
+      notifications: [{
+        title: "Private",
+        message: "Other user's notification",
+        type: "info",
+        href: "",
+      }],
+    });
+
+    const ownResponse = await request(app)
+      .patch(`/api/notifications/${notification._id}/read`)
+      .set("Authorization", `Bearer ${buyerToken}`);
+    const otherNotificationId = String(other.notifications[0]._id);
+    const otherResponse = await request(app)
+      .patch(`/api/notifications/${otherNotificationId}/read`)
+      .set("Authorization", `Bearer ${buyerToken}`);
+
+    expect(ownResponse.status).toBe(200);
+    expect(ownResponse.body.notification.read).toBe(true);
+    expect(ownResponse.body.notification.recipient).toBe(buyerId);
+    expect(otherResponse.status).toBe(404);
+  });
+
+  it("marks every unread notification read", async () => {
+    await User.updateOne(
+      { _id: buyerId },
+      {
+        $push: {
+          notifications: {
+            title: "Unread",
+            message: "Test message",
+            type: "info",
+            href: "",
+            read: false,
+          },
+        },
+      }
+    );
+
+    const response = await request(app)
+      .patch("/api/notifications/read-all")
+      .set("Authorization", `Bearer ${buyerToken}`);
+    const updatedBuyer = await User.findById(buyerId);
+
+    expect(response.status).toBe(200);
+    expect(response.body.unreadCount).toBe(0);
+    expect(updatedBuyer?.notifications.every((notification) => notification.read)).toBe(true);
+  });
+
