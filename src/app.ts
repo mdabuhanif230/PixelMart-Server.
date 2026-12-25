@@ -18,6 +18,7 @@ import { statsRouter } from "./modules/stats/stats.routes";
 import { aiRouter } from "./modules/ai/ai.routes";
 import { chatbotRouter } from "./modules/chatbot/chatbot.routes";
 import { uploadRouter } from "./modules/upload/upload.routes";
+import { mediaRouter } from "./modules/media/media.routes";
 import { productRouter } from "./modules/product/product.routes";
 import { notificationRouter } from "./modules/notification/notification.routes";
 import { previewRoomRouter } from "./modules/preview/previewRoom.routes";
@@ -103,6 +104,7 @@ export function createApp() {
   app.use("/api/notifications", notificationRouter);
   app.use("/api/preview-rooms", previewRoomRouter);
   app.use("/api/upload", uploadRouter);
+  app.use("/api/media", mediaRouter);
   app.use("/api/ai", aiRouter);
   app.use("/api/chatbot", chatbotRouter);
   app.use("/api", productRouter); // last: /products catch-alls
