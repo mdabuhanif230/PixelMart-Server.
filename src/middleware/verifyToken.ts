@@ -60,3 +60,36 @@ export const verifyToken = async (req: Request, _res: Response, next: NextFuncti
       throw ApiError.unauthorized("Invalid access token.");
     }
 
+    const user = await User.findById(payload.sub);
+    if (!user) throw ApiError.unauthorized("Account no longer exists.");
+    if (user.isBlocked) {
+      throw ApiError.forbidden("Your account has been blocked by an administrator.");
+    }
+
+    req.user = user;
+    req.payload = payload;
+    next();
+  } catch (error) {
+    next(error);
+  }
+};
+
+/** Attaches the user when a token is present, but never rejects guests. */
+export const attachOptionalUser = async (req: Request, _res: Response, next: NextFunction) => {
+  const header = req.headers.authorization;
+  if (!header?.startsWith("Bearer ")) return next();
+  try {
+    const payload = jwt.verify(header.slice(7), env.jwtSecret, {
+      issuer: "pixelmart",
+      audience: "pixelmart-api",
+    }) as AuthPayload;
+    const user = await User.findById(payload.sub);
+    if (user && !user.isBlocked) {
+      req.user = user;
+      req.payload = payload;
+    }
+  } catch {
+    /* expired/invalid token → treat as guest */
+  }
+  next();
+};
