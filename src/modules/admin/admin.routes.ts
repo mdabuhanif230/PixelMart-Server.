@@ -3,7 +3,7 @@ import { z } from "zod";
 import { User } from "../../models/user.model";
 import { ApiError } from "../../utils/ApiError";
 import { catchAsync } from "../../utils/catchAsync";
-import { pagination } from "../../utils/query";
+import { pagination, qString } from "../../utils/query";
 import { verifyToken } from "../../middleware/verifyToken";
 import { verifyAdmin } from "../../middleware/roles";
 
@@ -24,9 +24,11 @@ adminRouter.get(
   catchAsync(async (req: Request, res: Response) => {
     const { page, limit } = pagination(req, 15, 50);
     const filter: Record<string, unknown> = {};
-    if (req.query.role && req.query.role !== "all") filter.role = req.query.role;
-    if (req.query.status && req.query.status !== "all") filter.isBlocked = req.query.status === "blocked";
-    const q = (req.query.q as string | undefined)?.trim();
+    const role = qString(req.query.role, "role");
+    if (role && role !== "all") filter.role = role;
+    const status = qString(req.query.status, "status");
+    if (status && status !== "all") filter.isBlocked = status === "blocked";
+    const q = qString(req.query.q, "q")?.trim();
     if (q) {
       const rx = new RegExp(q.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "i");
       filter.$or = [{ name: rx }, { email: rx }];

@@ -7,6 +7,21 @@ import { addNotifications } from "../modules/notification/notification.service";
 
 export const PLATFORM_COMMISSION_RATE = 0.1; // 10% platform commission, 90% seller net
 
+/**
+ * Stripe amounts are integer minor units — but zero-decimal currencies
+ * (JPY, KRW, …) are charged as whole units. Multiplying those by 100
+ * would overcharge 100×.
+ */
+const ZERO_DECIMAL_CURRENCIES = new Set([
+  "bif", "clp", "djf", "gnf", "jpy", "kmf", "krw", "mga",
+  "pyg", "rwf", "ugx", "vnd", "vuv", "xaf", "xof", "xpf",
+]);
+
+export function stripeAmount(total: number, currency: string): number {
+  const code = (currency || "usd").toLowerCase();
+  return ZERO_DECIMAL_CURRENCIES.has(code) ? Math.round(total) : Math.round(total * 100);
+}
+
 export function generateOrderNumber() {
   return `PM-${Date.now().toString(36).toUpperCase()}${Math.random().toString(36).slice(2, 6).toUpperCase()}`;
 }
@@ -35,7 +50,12 @@ export async function createCheckoutSession(buyerId: string, inputs: CheckoutIte
     if (String(product.seller) === buyerId) {
       throw ApiError.badRequest(`You cannot purchase your own product: ${product.name}`);
     }
-    const effective = product.discountPrice && product.discountPrice > 0 ? product.discountPrice : product.price;
+    // Defense in depth: never charge more than the catalog price, even if a
+    // bad discountPrice slipped into the DB through an older code path.
+    const effective =
+      product.discountPrice && product.discountPrice > 0 && product.discountPrice < product.price
+        ? product.discountPrice
+        : product.price;
     const quantity = Math.max(1, Math.min(5, Number(input.quantity ?? 1)));
     const gross = formatMoney(effective * quantity);
     const commission = formatMoney(gross * PLATFORM_COMMISSION_RATE);
@@ -72,15 +92,26 @@ export async function createCheckoutSession(buyerId: string, inputs: CheckoutIte
   let clientSecret = "";
   if (stripeConfigured()) {
     const stripe = getStripe();
-    const intent = await stripe.paymentIntents.create({
-      amount: Math.round(total * 100),
-      currency: envCurrency(),
-      automatic_payment_methods: { enabled: true },
-      metadata: { orderId: String(order._id), orderNumber: order.orderNumber },
-    });
-    order.payment.paymentIntentId = intent.id;
-    await order.save();
-    clientSecret = intent.client_secret ?? "";
+    try {
+      const intent = await stripe.paymentIntents.create({
+        amount: stripeAmount(total, envCurrency()),
+        currency: envCurrency(),
+        automatic_payment_methods: { enabled: true },
+        metadata: { orderId: String(order._id), orderNumber: order.orderNumber },
+      });
+      order.payment.paymentIntentId = intent.id;
+      await order.save();
+      clientSecret = intent.client_secret ?? "";
+    } catch (error) {
+      // Don't leave an orphaned `pending` order behind a provider failure
+      // (bad key, network, amount the account can't charge).
+      await Order.updateOne(
+        { _id: order._id, status: "pending" },
+        { $set: { status: "failed", "payment.status": "failed" } }
+      ).catch(() => undefined);
+      console.error("[stripe] PaymentIntent creation failed:", error);
+      throw new ApiError(502, "Could not start the payment. Please try again.");
+    }
   }
 
   return { order, clientSecret };
@@ -90,17 +121,73 @@ function envCurrency() {
   return (process.env.STRIPE_CURRENCY ?? "usd").toLowerCase();
 }
 
-/** Flip an order to `paid` exactly once and credit sales to its products/sellers. */
-export async function markOrderPaid(orderId: string, info: Partial<IOrder["payment"]> = {}) {
-  const order = await Order.findById(orderId);
-  if (!order) return null;
-  if (order.status === "paid") return order;
+/**
+ * What the payment gateway reported for this payment. When provided,
+ * it must match the order before the order can flip to `paid` — a signed
+ * webhook alone proves *a* payment happened, not that it paid *this*
+ * order's amount in this order's currency.
+ */
+export interface PaymentEvidence {
+  /** amount in minor units (cents), as Stripe reports it */
+  amount?: number;
+  /** lowercase ISO currency, as Stripe reports it */
+  currency?: string;
+  paymentIntentId?: string;
+}
 
-  order.status = "paid";
-  order.payment.status = "paid";
-  order.payment.paidAt = new Date();
-  Object.assign(order.payment, info);
-  await order.save();
+function assertEvidenceMatchesOrder(order: IOrder, evidence: PaymentEvidence) {
+  if (
+    evidence.paymentIntentId &&
+    order.payment.paymentIntentId &&
+    evidence.paymentIntentId !== order.payment.paymentIntentId
+  ) {
+    throw ApiError.conflict("Payment intent does not match this order.");
+  }
+  if (evidence.amount !== undefined) {
+    const expected = stripeAmount(order.total, order.currency);
+    if (evidence.amount !== expected) {
+      throw ApiError.conflict(`Payment amount mismatch: expected ${expected}, gateway reported ${evidence.amount}.`);
+    }
+  }
+  if (evidence.currency && evidence.currency.toLowerCase() !== order.currency.toLowerCase()) {
+    throw ApiError.conflict(`Payment currency mismatch: expected ${order.currency}, gateway reported ${evidence.currency}.`);
+  }
+}
+
+/**
+ * Flip an order to `paid` exactly once and credit sales to its products/sellers.
+ * The transition itself is an atomic `findOneAndUpdate` on `status != "paid"`,
+ * so a concurrent webhook + /verify race credits sales and notifications
+ * exactly once (only the transition winner runs the side effects).
+ */
+export async function markOrderPaid(
+  orderId: string,
+  info: Partial<IOrder["payment"]> = {},
+  evidence?: PaymentEvidence
+) {
+  const existing = await Order.findById(orderId);
+  if (!existing) return null;
+  if (existing.status === "paid") return existing;
+
+  if (evidence) assertEvidenceMatchesOrder(existing, evidence);
+
+  const set: Record<string, unknown> = {
+    status: "paid",
+    "payment.status": "paid",
+    "payment.paidAt": new Date(),
+  };
+  Object.entries(info).forEach(([key, value]) => {
+    if (value !== undefined) set[`payment.${key}`] = value;
+  });
+
+  const order = await Order.findOneAndUpdate(
+    { _id: orderId, status: { $ne: "paid" } },
+    { $set: set },
+    { new: true }
+  );
+  // Lost the race to a concurrent transition (or deleted) — return current
+  // state WITHOUT re-running the credit/notification side effects.
+  if (!order) return Order.findById(orderId);
 
   await Promise.all(
     order.items.map((item) =>
@@ -129,12 +216,14 @@ export async function markOrderPaid(orderId: string, info: Partial<IOrder["payme
   return order;
 }
 
+/** Only a `pending` order can become `failed` — paid/cancelled orders are never downgraded. */
 export async function markOrderFailed(orderId: string) {
-  const order = await Order.findById(orderId);
-  if (!order || order.status === "paid") return order;
-  order.status = "failed";
-  order.payment.status = "failed";
-  await order.save();
+  const order = await Order.findOneAndUpdate(
+    { _id: orderId, status: "pending" },
+    { $set: { status: "failed", "payment.status": "failed" } },
+    { new: true }
+  );
+  if (!order) return Order.findById(orderId);
   await addNotifications([{
     recipient: order.buyer,
     title: "Payment needs attention",

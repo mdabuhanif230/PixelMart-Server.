@@ -6,12 +6,12 @@ for the Next.js client.
 
 ## Stack
 
-- **Runtime**: Node.js + Express 5 + TypeScript (ESM)
+- **Runtime**: Node.js + Express 4 + TypeScript (CommonJS)
 - **Database**: MongoDB via Mongoose — 6 collections, indexed for the hot queries
 - **Auth**: Better Auth session (on the Next.js side) → HS256 **JWT** verified here
 - **Payments**: Stripe PaymentIntents + webhook (raw-body signature verification)
 - **Uploads**: Multer — public images in `uploads/`, private product files in `private/`
-- **Validation**: Zod on every request body
+- **Validation**: Zod on every request body; query strings are type-checked (strings/ObjectIds only — no operator injection)
 - **AI discovery**: query-based `/api/ai/recommend` through Express, plus a local relevance fallback
 - **Personalized picks**: `/api/ai/for-you` ranks approved products from wishlist and paid-purchase interests without adding a collection
 - **Chatbot**: Google Gemini `/api/chatbot/chat` with live catalogue context and key kept server-side

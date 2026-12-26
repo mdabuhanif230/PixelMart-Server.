@@ -12,7 +12,19 @@ for (const dir of [UPLOADS_DIR, PRIVATE_DIR]) {
   if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
 }
 
-const IMAGE_TYPES = ["image/jpeg", "image/png", "image/webp", "image/gif", "image/svg+xml"];
+/**
+ * Public images only — SVG is deliberately excluded: an SVG is an HTML
+ * document, and one with an embedded <script> served from the API origin
+ * is stored XSS. `image/svg+xml` used to be accepted here.
+ */
+const IMAGE_TYPES = ["image/jpeg", "image/png", "image/webp", "image/gif"];
+/** Storage extension implied by each accepted image MIME type. */
+const SAFE_IMAGE_EXT: Record<string, string> = {
+  "image/jpeg": ".jpg",
+  "image/png": ".png",
+  "image/webp": ".webp",
+  "image/gif": ".gif",
+};
 const FILE_TYPES = [
   "application/zip",
   "application/x-zip-compressed",
@@ -26,13 +38,24 @@ const FILE_TYPES = [
   "application/octet-stream",
 ];
 
+/**
+ * The stored name's extension comes from the VALIDATED mime type for images
+ * (never from the client-supplied filename): a file named `evil.html` sent
+ * as `image/png` is stored as `.png` and served as `image/png` — inert.
+ * Non-image files (private product files) keep their original extension.
+ */
+const safeStoredName = (file: Express.Multer.File): string => {
+  const safeName = file.originalname.replace(/[^a-zA-Z0-9._-]/g, "_") || "file";
+  const originalExt = path.extname(safeName);
+  const ext = SAFE_IMAGE_EXT[file.mimetype] ?? originalExt.toLowerCase();
+  const base = originalExt ? safeName.slice(0, -originalExt.length) : safeName;
+  return `${Date.now()}-${Math.round(Math.random() * 1e9)}-${base}${ext}`;
+};
+
 const diskStorage = (destination: string): multer.StorageEngine =>
   multer.diskStorage({
     destination,
-    filename: (_req, file, cb) => {
-      const safeName = file.originalname.replace(/[^a-zA-Z0-9._-]/g, "_");
-      cb(null, `${Date.now()}-${Math.round(Math.random() * 1e9)}-${safeName}`);
-    },
+    filename: (_req, file, cb) => cb(null, safeStoredName(file)),
   });
 
 const imageUpload = multer({
@@ -40,7 +63,7 @@ const imageUpload = multer({
   limits: { fileSize: 5 * 1024 * 1024 },
   fileFilter: (_req, file, cb) => {
     if (!IMAGE_TYPES.includes(file.mimetype)) {
-      return cb(ApiError.badRequest("Only image files (jpg, png, webp, gif, svg) are allowed."));
+      return cb(ApiError.badRequest("Only image files (jpg, png, webp, gif) are allowed."));
     }
     cb(null, true);
   },
@@ -80,10 +103,7 @@ export const productUpload = multer({
   storage: multer.diskStorage({
     destination: (_req, file, cb) =>
       cb(null, file.fieldname === "file" ? PRIVATE_DIR : UPLOADS_DIR),
-    filename: (_req, file, cb) => {
-      const safeName = file.originalname.replace(/[^a-zA-Z0-9._-]/g, "_");
-      cb(null, `${Date.now()}-${Math.round(Math.random() * 1e9)}-${safeName}`);
-    },
+    filename: (_req, file, cb) => cb(null, safeStoredName(file)),
   }),
   limits: { fileSize: env.maxFileSizeMb * 1024 * 1024 },
   fileFilter: (req, file, cb) => {

@@ -22,11 +22,13 @@ mediaRouter.get(
       throw ApiError.badRequest("Invalid image URL.");
     }
 
-    const isImgbbHost = /^(?:i\.)?ibb\.co(?:\.com)?$/i.test(parsed.hostname);
+    // Exact hostnames only — prefix regexes accepted `i.ibb.co.evil.com`
+    // and `ibb.co.com`, which are not imgbb at all.
+    const isImgbbHost = /^(?:i\.)?ibb\.co$/i.test(parsed.hostname);
     if (!isImgbbHost) return res.json({ success: true, url });
 
     let directUrl = parsed.toString();
-    if (!/^i\.ibb\.co/i.test(parsed.hostname)) {
+    if (!/^i\.ibb\.co$/i.test(parsed.hostname)) {
       const page = await fetch(parsed.toString(), {
         signal: AbortSignal.timeout(10_000),
         headers: { "User-Agent": "Mozilla/5.0" },
@@ -34,22 +36,31 @@ mediaRouter.get(
       if (!page.ok) {
         throw ApiError.badRequest("Could not open that imgbb page — paste the Direct Link instead.");
       }
-      const html = await page.text();
+      // Cap the read: og:image lives near the top, no need to buffer a
+      // multi-megabyte body into memory.
+      const buf = await page.arrayBuffer();
+      const html = new TextDecoder().decode(buf.slice(0, 500_000));
       const og =
         html.match(/<meta[^>]+property=["']og:image["'][^>]+content=["']([^"']+)["']/i) ??
         html.match(/<meta[^>]+content=["']([^"']+)["'][^>]+property=["']og:image["']/i);
-      const candidate = og?.[1] ?? html.match(/https?:\/\/i\.ibb\.co(?:\.com)?\/[^"'\s<>]+/i)?.[0];
+      const candidate = og?.[1] ?? html.match(/https?:\/\/i\.ibb\.co\/[^"'\s<>]+/i)?.[0];
       if (!candidate) {
         throw ApiError.badRequest("No direct image link found on that imgbb page.");
       }
       const resolved = new URL(candidate);
-      if (!/^i\.ibb\.co/i.test(resolved.hostname)) {
+      if (!/^i\.ibb\.co$/i.test(resolved.hostname)) {
         throw ApiError.badRequest("Unexpected image host.");
       }
       directUrl = resolved.toString();
     }
 
-    const head = await fetch(directUrl, { method: "HEAD", signal: AbortSignal.timeout(8_000) });
+    // redirect: "manual" — a redirect here could bounce the server-side
+    // request at an internal host (SSRF); imgbb direct links don't redirect.
+    const head = await fetch(directUrl, {
+      method: "HEAD",
+      redirect: "manual",
+      signal: AbortSignal.timeout(8_000),
+    });
     if (!head.ok || !head.headers.get("content-type")?.startsWith("image/")) {
       throw ApiError.badRequest("That image link is not reachable.");
     }

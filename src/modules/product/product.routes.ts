@@ -29,12 +29,15 @@ productRouter.get("/products/recent", getRecent);
 productRouter.get("/products/best-selling", getBestSelling);
 productRouter.get("/products/:id", attachOptionalUser, getProductById);
 
-/* seller — ownership enforced inside the controller (seller === req.user) */
-productRouter.post("/seller/products", verifyToken, verifySeller, productUpload, createProduct);
-productRouter.get("/seller/products", verifyToken, verifySeller, getMyProducts);
-productRouter.get("/seller/products/:id", verifyToken, verifySeller, getMyProductById);
-productRouter.put("/seller/products/:id", verifyToken, verifySeller, productUpload, updateMyProduct);
-productRouter.delete("/seller/products/:id", verifyToken, verifySeller, deleteMyProduct);
+/* seller — ownership enforced inside the controller (seller === req.user)
+   Both `/products/seller/products` (documented contract, used by the client)
+   and `/seller/products` (legacy alias) are registered. */
+const SELLER_PRODUCT_PATHS = ["/products/seller/products", "/seller/products"];
+productRouter.post(SELLER_PRODUCT_PATHS, verifyToken, verifySeller, productUpload, createProduct);
+productRouter.get(SELLER_PRODUCT_PATHS, verifyToken, verifySeller, getMyProducts);
+productRouter.get([...SELLER_PRODUCT_PATHS.map((p) => `${p}/:id`)], verifyToken, verifySeller, getMyProductById);
+productRouter.put([...SELLER_PRODUCT_PATHS.map((p) => `${p}/:id`)], verifyToken, verifySeller, productUpload, updateMyProduct);
+productRouter.delete([...SELLER_PRODUCT_PATHS.map((p) => `${p}/:id`)], verifyToken, verifySeller, deleteMyProduct);
 
 /* admin moderation */
 productRouter.get("/admin/products", verifyToken, verifyAdmin, adminGetProducts);

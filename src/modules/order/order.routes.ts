@@ -3,15 +3,17 @@ import fs from "fs";
 import path from "path";
 import { z } from "zod";
 import { Types } from "mongoose";
+import { env } from "../../config/env";
 import { Order } from "../../models/order.model";
 import { Product } from "../../models/product.model";
 import { User } from "../../models/user.model";
 import { ApiError } from "../../utils/ApiError";
 import { catchAsync } from "../../utils/catchAsync";
-import { pagination } from "../../utils/query";
+import { pagination, qString } from "../../utils/query";
 import { verifyToken } from "../../middleware/verifyToken";
 import { requireAuth, verifyAdmin, verifyBuyer } from "../../middleware/roles";
 import { createCheckoutSession, markOrderFailed, markOrderPaid } from "../../services/order.service";
+import { getStripe, stripeConfigured } from "../../services/stripe.service";
 import { PRIVATE_DIR } from "../../middleware/upload";
 
 export const orderRouter = Router();
@@ -30,12 +32,17 @@ orderRouter.post(
   verifyBuyer,
   catchAsync(async (req: Request, res: Response) => {
     const body = checkoutSchema.parse(req.body);
+    // Refuse checkout up front when Stripe isn't configured — otherwise an
+    // order is created with an empty clientSecret and can never be paid.
+    if (!stripeConfigured()) {
+      throw new ApiError(503, "Payments are temporarily unavailable. Please try again later.");
+    }
     const { order, clientSecret } = await createCheckoutSession(String(req.user!._id), body.items);
     res.status(201).json({
       success: true,
       order,
       clientSecret,
-      publishableKey: process.env.STRIPE_PUBLISHABLE_KEY ?? "",
+      publishableKey: env.stripePublishableKey,
       message: "Order created.",
     });
   })
@@ -49,7 +56,8 @@ orderRouter.get(
   catchAsync(async (req: Request, res: Response) => {
     const { page, limit } = pagination(req, 10, 50);
     const filter: Record<string, unknown> = { buyer: req.user!._id };
-    if (req.query.status && req.query.status !== "all") filter.status = req.query.status;
+    const status = qString(req.query.status, "status");
+    if (status && status !== "all") filter.status = status;
 
     const [items, total] = await Promise.all([
       Order.find(filter).sort({ createdAt: -1 }).skip((page - 1) * limit).limit(limit).lean(),
@@ -94,6 +102,16 @@ orderRouter.post(
     order.status = "cancelled";
     order.payment.status = "unpaid";
     await order.save();
+
+    // Best-effort: cancel the Stripe PaymentIntent too, otherwise the buyer
+    // could still complete payment with the clientSecret issued at checkout
+    // (and a late webhook would flip a cancelled order to paid).
+    if (order.payment.paymentIntentId && stripeConfigured()) {
+      await getStripe()
+        .paymentIntents.cancel(order.payment.paymentIntentId)
+        .catch((error) => console.error("[stripe] Failed to cancel intent on order cancel:", error));
+    }
+
     res.json({ success: true, message: "Order cancelled.", order });
   })
 );
@@ -131,11 +149,15 @@ orderRouter.get(
             .charges.list({ payment_intent: intent.id, limit: 1 })
             .catch(() => null);
           const details = charge?.data?.[0]?.payment_method_details;
-          const paidOrder = await markOrderPaid(String(order._id), {
-            transactionId: intent.id,
-            cardBrand: details?.card?.brand ?? "",
-            last4: details?.card?.last4 ?? "",
-          });
+          const paidOrder = await markOrderPaid(
+            String(order._id),
+            {
+              transactionId: intent.id,
+              cardBrand: details?.card?.brand ?? "",
+              last4: details?.card?.last4 ?? "",
+            },
+            { amount: intent.amount, currency: intent.currency, paymentIntentId: intent.id }
+          );
           return res.json({ success: true, order: paidOrder ?? order, verified: true });
         }
         if (intent.status === "requires_payment_method") {
@@ -174,7 +196,12 @@ orderRouter.get(
     const product = await Product.findById(item.product).select("fileKey fileName name");
     if (!product?.fileKey) throw ApiError.notFound("File not available.");
 
-    const filePath = path.join(PRIVATE_DIR, product.fileKey);
+    // fileKey is always stored as a basename, but resolve + containment
+    // check anyway so a poisoned document can never escape PRIVATE_DIR.
+    const filePath = path.resolve(PRIVATE_DIR, product.fileKey);
+    if (!filePath.startsWith(path.resolve(PRIVATE_DIR) + path.sep)) {
+      throw ApiError.notFound("File missing from storage.");
+    }
     if (!fs.existsSync(filePath)) throw ApiError.notFound("File missing from storage.");
 
     res.download(filePath, product.fileName || `${product.name}.zip`);
@@ -220,8 +247,9 @@ orderRouter.get(
     const { page, limit } = pagination(req, 15, 50);
     const filter: Record<string, unknown> = {};
 
-    if (req.query.status && req.query.status !== "all") filter.status = req.query.status;
-    const q = (req.query.q as string | undefined)?.trim();
+    const status = qString(req.query.status, "status");
+    if (status && status !== "all") filter.status = status;
+    const q = qString(req.query.q, "q")?.trim();
     if (q) {
       const rx = new RegExp(q.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "i");
       const matchingBuyers = await User.find({ $or: [{ email: rx }, { name: rx }] })

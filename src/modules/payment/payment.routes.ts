@@ -7,7 +7,7 @@ import { markOrderPaid, markOrderFailed } from "../../services/order.service";
 import { getStripe, stripeConfigured } from "../../services/stripe.service";
 import { Order } from "../../models/order.model";
 import { User } from "../../models/user.model";
-import { pagination } from "../../utils/query";
+import { pagination, qString } from "../../utils/query";
 
 export const paymentRouter = Router();
 
@@ -30,11 +30,26 @@ export const stripeWebhookHandler = catchAsync(async (req: Request, res: Respons
 
   switch (event.type) {
     case "payment_intent.succeeded": {
-      const intent = event.data.object as { id: string; metadata?: { orderId?: string } };
+      const intent = event.data.object as {
+        id: string;
+        amount?: number;
+        currency?: string;
+        metadata?: { orderId?: string };
+      };
       const orderId = intent.metadata?.orderId;
       if (orderId) {
-        await markOrderPaid(orderId, { transactionId: intent.id });
-        console.log(`[stripe] Order paid via webhook: ${orderId}`);
+        try {
+          await markOrderPaid(
+            orderId,
+            { transactionId: intent.id },
+            { amount: intent.amount, currency: intent.currency, paymentIntentId: intent.id }
+          );
+          console.log(`[stripe] Order paid via webhook: ${orderId}`);
+        } catch (error) {
+          // Never flip the order on mismatched amount/currency/intent —
+          // log loudly and ACK the event (a retry would never succeed).
+          console.error(`[stripe] Refusing to mark order ${orderId} paid:`, error);
+        }
       }
       break;
     }
@@ -57,7 +72,7 @@ paymentRouter.get(
     res.json({
       success: true,
       configured: stripeConfigured(),
-      publishableKey: process.env.STRIPE_PUBLISHABLE_KEY ?? "",
+      publishableKey: env.stripePublishableKey,
       currency: env.stripeCurrency,
     });
   })
@@ -71,8 +86,9 @@ paymentRouter.get(
   catchAsync(async (req: Request, res: Response) => {
     const { page, limit } = pagination(req, 15, 50);
     const filter: Record<string, unknown> = { "payment.paymentIntentId": { $ne: "" } };
-    if (req.query.status && req.query.status !== "all") filter["payment.status"] = req.query.status;
-    const q = (req.query.q as string | undefined)?.trim();
+    const status = qString(req.query.status, "status");
+    if (status && status !== "all") filter["payment.status"] = status;
+    const q = qString(req.query.q, "q")?.trim();
     if (q) {
       const rx = new RegExp(q.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "i");
       filter.$or = [{ "payment.paymentIntentId": rx }, { "payment.transactionId": rx }, { orderNumber: rx }];

@@ -55,9 +55,12 @@ statsRouter.get(
       ]),
       Order.find({ buyer: buyerId }).sort({ createdAt: -1 }).limit(5).lean(),
       Review.countDocuments({ reviewer: buyerId }),
+      // Distinct PRODUCTS downloadable (not line items — one product in
+      // several orders still downloads once).
       Order.aggregate([
         { $match: { buyer: buyerId, status: "paid" } },
         { $unwind: "$items" },
+        { $group: { _id: "$items.product" } },
         { $count: "downloadable" },
       ]),
     ]);
@@ -92,7 +95,9 @@ statsRouter.get(
         { $group: { _id: "$status", count: { $sum: 1 } } },
       ]),
 
-      // per-order sales lines belonging to this seller (paid only)
+      // per-order sales lines belonging to this seller (paid only) —
+      // money is summed per line, but `orders` must count DISTINCT orders
+      // (after $unwind a $sum:1 would count line items instead).
       Order.aggregate([
         { $match: { status: "paid" } },
         { $unwind: "$items" },
@@ -103,7 +108,16 @@ statsRouter.get(
             gross: { $sum: "$items.gross" },
             commission: { $sum: "$items.commission" },
             net: { $sum: "$items.net" },
-            orders: { $sum: 1 },
+            orderIds: { $addToSet: "$_id" },
+          },
+        },
+        {
+          $project: {
+            _id: 0,
+            gross: 1,
+            commission: 1,
+            net: 1,
+            orders: { $size: "$orderIds" },
           },
         },
       ]),
@@ -113,7 +127,15 @@ statsRouter.get(
         { $match: { status: "paid", "items.seller": sellerId, createdAt: { $gte: new Date(Date.now() - 180 * 864e5) } } },
         { $unwind: "$items" },
         { $match: { "items.seller": sellerId } },
-        { $group: { _id: { $dateToString: { format: "%Y-%m", date: "$createdAt" } }, gross: { $sum: "$items.gross" }, net: { $sum: "$items.net" }, orders: { $sum: 1 } } },
+        {
+          $group: {
+            _id: { $dateToString: { format: "%Y-%m", date: "$createdAt" } },
+            gross: { $sum: "$items.gross" },
+            net: { $sum: "$items.net" },
+            orderIds: { $addToSet: "$_id" },
+          },
+        },
+        { $project: { gross: 1, net: 1, orders: { $size: "$orderIds" } } },
         { $sort: { _id: 1 } },
       ]),
 

@@ -14,7 +14,9 @@ notificationRouter.get(
     const user = await User.findById(req.user!._id).select("notifications").lean();
     const allNotifications = user?.notifications ?? [];
     const notifications = [...allNotifications]
-      .sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime())
+      // Guard: a notification pushed without createdAt (raw $push) must not
+      // throw TypeError → 500 on the whole list.
+      .sort((a, b) => new Date(b.createdAt ?? 0).getTime() - new Date(a.createdAt ?? 0).getTime())
       .slice(0, 30)
       .map((notification) => ({ ...notification, recipient: req.user!._id }));
     const unreadCount = allNotifications.filter((notification) => !notification.read).length;

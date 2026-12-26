@@ -1,5 +1,6 @@
 import { Router, Request, Response } from "express";
 import { z } from "zod";
+import { ApiError } from "../../utils/ApiError";
 
 type PreviewState = { accent: string; device: "desktop" | "tablet" | "mobile"; headline: string };
 type RoomClient = { id: string; response: Response };
@@ -20,6 +21,8 @@ const StateSchema = z.object({
   headline: z.string().trim().min(1).max(72),
 });
 const rooms = new Map<string, PreviewRoom>();
+/** Hard cap — POSTs with random room ids would otherwise grow this forever. */
+const MAX_ROOMS = 500;
 
 function getRoom(id: string): PreviewRoom {
   const now = Date.now();
@@ -28,6 +31,22 @@ function getRoom(id: string): PreviewRoom {
   }
   let room = rooms.get(id);
   if (!room) {
+    if (rooms.size >= MAX_ROOMS) {
+      // Reclaim the least-recently-touched room with no live viewers;
+      // only refuse when every slot holds a live room.
+      let victim: string | null = null;
+      let victimAt = Infinity;
+      for (const [roomId, candidate] of rooms) {
+        if (candidate.clients.size === 0 && candidate.touchedAt < victimAt) {
+          victim = roomId;
+          victimAt = candidate.touchedAt;
+        }
+      }
+      if (!victim) {
+        throw new ApiError(503, "Too many active preview rooms right now. Try again in a minute.");
+      }
+      rooms.delete(victim);
+    }
     room = {
       state: { accent: "#8b5cf6", device: "desktop", headline: "Build something brilliant" },
       clients: new Set(),

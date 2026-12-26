@@ -7,7 +7,7 @@ import { User } from "../../models/user.model";
 import { Product } from "../../models/product.model";
 import { ApiError } from "../../utils/ApiError";
 import { catchAsync } from "../../utils/catchAsync";
-import { pagination } from "../../utils/query";
+import { pagination, qString } from "../../utils/query";
 import { verifyToken } from "../../middleware/verifyToken";
 import { requireAuth, verifyAdmin, verifyBuyer, verifySeller } from "../../middleware/roles";
 import { addNotifications } from "../notification/notification.service";
@@ -85,7 +85,8 @@ sellerRouter.get(
   catchAsync(async (req: Request, res: Response) => {
     const { page, limit } = pagination(req, 15, 50);
     const filter: Record<string, unknown> = {};
-    if (req.query.status && req.query.status !== "all") filter.status = req.query.status;
+    const status = qString(req.query.status, "status");
+    if (status && status !== "all") filter.status = status;
 
     const [items, total, counts] = await Promise.all([
       SellerApplication.find(filter)
@@ -218,13 +219,16 @@ sellerRouter.get(
   })
 );
 
-/** GET /api/sellers/quick — small helper used by dashboards */
+/** GET /api/profile — caller's own account (same projection as /me; never the raw doc) */
 sellerRouter.get(
   "/profile",
   verifyToken,
   catchAsync(async (req: Request, res: Response) => {
     const application = await SellerApplication.findOne({ user: req.user!._id }).lean();
-    res.json({ success: true, user: req.user, application });
+    const user = await User.findById(req.user!._id)
+      .select("name email image role isBlocked bio phone wishlist createdAt")
+      .lean();
+    res.json({ success: true, user, application });
   })
 );
 

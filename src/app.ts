@@ -38,8 +38,11 @@ export function createApp() {
   app.use(
     cors({
       origin: (origin, cb) => {
+        // A disallowed origin must be a plain CORS refusal (no CORS headers),
+        // not a thrown error — throwing turned every cross-origin request
+        // into an HTTP 500.
         if (!origin || env.clientOrigins.includes(origin)) return cb(null, true);
-        cb(new Error(`CORS blocked for origin: ${origin}`));
+        cb(null, false);
       },
       credentials: true,
       methods: ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
@@ -54,8 +57,18 @@ export function createApp() {
   app.use(express.urlencoded({ extended: true }));
 
   /* ---- public image uploads ---- */
+  // Strict CSP + nosniff on everything served from /uploads: even if a
+  // non-image file ever lands here, it can't execute as a document.
   app.use(
     "/uploads",
+    (_req, res, next) => {
+      res.setHeader(
+        "Content-Security-Policy",
+        "default-src 'none'; img-src 'self'; style-src 'unsafe-inline'; sandbox"
+      );
+      res.setHeader("X-Content-Type-Options", "nosniff");
+      next();
+    },
     express.static(UPLOADS_DIR, {
       maxAge: "7d",
       immutable: true,

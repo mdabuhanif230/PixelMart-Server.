@@ -10,9 +10,37 @@ function required(key: string, fallback?: string): string {
   return value;
 }
 
+/** Values that must never ship — the dev fallback and the .env.example placeholder. */
+const KNOWN_WEAK_SECRETS = new Set([
+  "dev-secret-pixelmart-change-me-in-production",
+  "change-me-to-a-long-random-string",
+]);
+
+/**
+ * The secret signs Better Auth cookies AND the API JWT. Anything short or
+ * publicly known lets anyone forge tokens for arbitrary users, so refuse to
+ * boot instead of silently continuing.
+ */
+function requiredSecret(key: string): string {
+  const value = required(key);
+  if (value.length < 32 || KNOWN_WEAK_SECRETS.has(value)) {
+    throw new Error(
+      `${key} is missing, shorter than 32 characters, or a known placeholder. ` +
+        `Generate a real secret: node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"`
+    );
+  }
+  return value;
+}
+
+/** Numeric env var with sanity bounds — `Number("abc")` would otherwise be NaN. */
+function intEnv(key: string, fallback: number): number {
+  const n = Number(process.env[key]);
+  return Number.isFinite(n) && n >= 1 ? Math.floor(n) : fallback;
+}
+
 export const env = {
   nodeEnv: process.env.NODE_ENV ?? "development",
-  port: Number(process.env.PORT ?? 5000),
+  port: intEnv("PORT", 5000),
   clientOrigins: (process.env.CLIENT_ORIGINS ?? process.env.CLIENT_URL ?? "http://localhost:3000")
     .split(",")
     .map((origin) => origin.trim())
@@ -20,16 +48,17 @@ export const env = {
 
   mongodbUri: required("MONGODB_URI"),
 
-  betterAuthSecret: required("BETTER_AUTH_SECRET"),
+  betterAuthSecret: requiredSecret("BETTER_AUTH_SECRET"),
   betterAuthUrl: process.env.BETTER_AUTH_URL ?? "http://localhost:5000",
 
   // The JWT is HMAC-signed with the Better Auth secret so the Next.js
   // /api/token route and this Express API always agree on the key material.
-  jwtSecret: required("BETTER_AUTH_SECRET"),
+  jwtSecret: requiredSecret("BETTER_AUTH_SECRET"),
   jwtExpiresIn: process.env.JWT_EXPIRES_IN ?? "7d",
 
   stripeSecretKey: process.env.STRIPE_SECRET_KEY ?? "",
   stripeWebhookSecret: process.env.STRIPE_WEBHOOK_SECRET ?? "",
+  stripePublishableKey: process.env.STRIPE_PUBLISHABLE_KEY ?? "",
   stripeCurrency: process.env.STRIPE_CURRENCY ?? "usd",
 
   aiApiKey: process.env.AI_API_KEY ?? "",
@@ -41,5 +70,5 @@ export const env = {
   geminiBaseUrl: process.env.GEMINI_BASE_URL ?? "https://generativelanguage.googleapis.com/v1beta",
   geminiModel: process.env.GEMINI_MODEL ?? "gemini-3.5-flash-lite",
 
-  maxFileSizeMb: Number(process.env.MAX_FILE_SIZE_MB ?? 20),
+  maxFileSizeMb: intEnv("MAX_FILE_SIZE_MB", 20),
 };

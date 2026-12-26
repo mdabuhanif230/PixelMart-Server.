@@ -6,7 +6,7 @@ import { Product } from "../../models/product.model";
 import { Order } from "../../models/order.model";
 import { ApiError } from "../../utils/ApiError";
 import { catchAsync } from "../../utils/catchAsync";
-import { pagination } from "../../utils/query";
+import { escapeRegex, pagination, qObjectId, qString } from "../../utils/query";
 import { attachOptionalUser, verifyToken } from "../../middleware/verifyToken";
 import { requireAuth, verifyAdmin, verifyBuyer, verifySeller } from "../../middleware/roles";
 import { recomputeProductRating } from "../product/product.service";
@@ -121,6 +121,7 @@ reviewRouter.get(
   attachOptionalUser,
   catchAsync(async (req: Request, res: Response) => {
     const { page, limit } = pagination(req, 5, 20);
+    if (!Types.ObjectId.isValid(req.params.id)) throw ApiError.badRequest("Invalid product id");
     const filter = { product: new Types.ObjectId(req.params.id), isRemoved: false };
 
     const [items, total, agg] = await Promise.all([
@@ -183,10 +184,12 @@ reviewRouter.get(
     const ids = myProducts.map((p) => p._id);
 
     const filter: Record<string, unknown> = { product: { $in: ids }, isRemoved: false };
-    if (req.query.productId && req.query.productId !== "all") {
-      filter.product = new Types.ObjectId(String(req.query.productId));
+    const productIdParam = qString(req.query.productId, "productId");
+    if (productIdParam && productIdParam !== "all") {
+      filter.product = qObjectId(productIdParam, "productId");
     }
-    if (req.query.rating) filter.rating = { $gte: Number(req.query.rating) };
+    const rating = qString(req.query.rating, "rating");
+    if (rating) filter.rating = { $gte: Number(rating) };
 
     const [items, total] = await Promise.all([
       Review.find(filter)
@@ -215,13 +218,13 @@ reviewRouter.get(
   catchAsync(async (req: Request, res: Response) => {
     const { page, limit } = pagination(req, 15, 50);
     const filter: Record<string, unknown> = {};
-    if (req.query.q) {
-      filter.$or = [
-        { reviewerName: { $regex: String(req.query.q), $options: "i" } },
-        { productName: { $regex: String(req.query.q), $options: "i" } },
-      ];
+    const search = qString(req.query.q, "q");
+    if (search) {
+      const rx = { $regex: escapeRegex(search), $options: "i" };
+      filter.$or = [{ reviewerName: rx }, { productName: rx }];
     }
-    if (req.query.rating) filter.rating = Number(req.query.rating);
+    const rating = qString(req.query.rating, "rating");
+    if (rating) filter.rating = Number(rating);
 
     const [items, total] = await Promise.all([
       Review.find(filter)

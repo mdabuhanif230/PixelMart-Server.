@@ -7,7 +7,7 @@ import { Product } from "../../models/product.model";
 import { Category } from "../../models/category.model";
 import { ApiError } from "../../utils/ApiError";
 import { catchAsync } from "../../utils/catchAsync";
-import { pagination } from "../../utils/query";
+import { escapeRegex, pagination, qObjectId, qString } from "../../utils/query";
 import { PRIVATE_DIR, UPLOADS_DIR } from "../../middleware/upload";
 import { addNotifications } from "../notification/notification.service";
 import { Order } from "../../models/order.model";
@@ -50,13 +50,13 @@ export const getProducts = catchAsync(async (req: Request, res: Response) => {
   const { page, limit } = pagination(req, 12, 48);
   const q = req.query;
   const result = await queryProducts({
-    q: q.q as string | undefined,
-    category: (q.category as string) || (q.categorySlug as string) || undefined,
+    q: qString(q.q, "q"),
+    category: qString(q.category, "category") || qString(q.categorySlug, "categorySlug") || undefined,
     minPrice: q.minPrice !== undefined ? Number(q.minPrice) : undefined,
     maxPrice: q.maxPrice !== undefined ? Number(q.maxPrice) : undefined,
     minRating: q.minRating !== undefined ? Number(q.minRating) : undefined,
-    fileType: q.fileType as string | undefined,
-    sort: q.sort as string | undefined,
+    fileType: qString(q.fileType, "fileType"),
+    sort: qString(q.sort, "sort"),
     page,
     limit,
   });
@@ -84,7 +84,7 @@ export const getProductById = catchAsync(async (req: Request, res: Response) => 
   const { id } = req.params;
   if (!Types.ObjectId.isValid(id)) throw ApiError.badRequest("Invalid product id");
 
-  const product = await Product.findById(id).lean();
+  const product = await Product.findById(id).select("-fileKey").lean();
   if (!product) throw ApiError.notFound("Product not found");
 
   const isOwner = req.user && String(product.seller) === String(req.user._id);
@@ -138,6 +138,11 @@ export const createProduct = catchAsync(async (req: Request, res: Response) => {
 
   try {
     const fields = productFields.parse(req.body);
+    // A discount above the regular price would charge buyers MORE than the
+    // catalog shows (checkout uses discountPrice whenever it's > 0).
+    if (fields.discountPrice !== undefined && fields.discountPrice > fields.price) {
+      throw ApiError.badRequest("Discount price must not exceed the regular price.");
+    }
     const file = files?.file?.[0];
     const thumbnail = files?.thumbnail?.[0];
     const previews = files?.previews ?? [];
@@ -183,9 +188,11 @@ export const createProduct = catchAsync(async (req: Request, res: Response) => {
 export const getMyProducts = catchAsync(async (req: Request, res: Response) => {
   const { page, limit } = pagination(req, 10, 50);
   const filter: Record<string, unknown> = { seller: req.user!._id };
-  if (req.query.status && req.query.status !== "all") filter.status = req.query.status;
-  if (req.query.q) {
-    filter.name = { $regex: String(req.query.q), $options: "i" };
+  const status = qString(req.query.status, "status");
+  if (status && status !== "all") filter.status = status;
+  const search = qString(req.query.q, "q");
+  if (search) {
+    filter.name = { $regex: escapeRegex(search), $options: "i" };
   }
 
   const [items, total] = await Promise.all([
@@ -227,6 +234,15 @@ export const updateMyProduct = catchAsync(async (req: Request, res: Response) =>
       fields.category !== undefined ||
       fields.fileType !== undefined ||
       files?.file?.[0];
+
+    // Validate the resulting price pair (not just the patched fields) so a
+    // discount can never end up above the price buyers are charged.
+    const nextPrice = fields.price ?? product.price;
+    const nextDiscount =
+      fields.discountPrice !== undefined ? fields.discountPrice || undefined : product.discountPrice ?? undefined;
+    if (nextDiscount !== undefined && nextDiscount > nextPrice) {
+      throw ApiError.badRequest("Discount price must not exceed the regular price.");
+    }
 
     if (fields.category) {
       const category = await Category.findById(fields.category).select("name");
@@ -301,9 +317,12 @@ export const deleteMyProduct = catchAsync(async (req: Request, res: Response) =>
 export const adminGetProducts = catchAsync(async (req: Request, res: Response) => {
   const { page, limit } = pagination(req, 15, 50);
   const filter: Record<string, unknown> = {};
-  if (req.query.status && req.query.status !== "all") filter.status = req.query.status;
-  if (req.query.q) filter.name = { $regex: String(req.query.q), $options: "i" };
-  if (req.query.category) filter.category = new Types.ObjectId(String(req.query.category));
+  const status = qString(req.query.status, "status");
+  if (status && status !== "all") filter.status = status;
+  const search = qString(req.query.q, "q");
+  if (search) filter.name = { $regex: escapeRegex(search), $options: "i" };
+  const category = qObjectId(req.query.category, "category");
+  if (category) filter.category = category;
 
   const [items, total, byStatus] = await Promise.all([
     Product.find(filter)
