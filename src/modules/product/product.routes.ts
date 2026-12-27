@@ -3,9 +3,11 @@ import { productUpload } from "../../middleware/upload";
 import { attachOptionalUser, verifyToken } from "../../middleware/verifyToken";
 import { requireAuth, verifyAdmin, verifySeller } from "../../middleware/roles";
 import {
+  adminDeleteProduct,
   adminGetProduct,
   adminGetProducts,
   adminModerateProduct,
+  archiveMyProduct,
   createProduct,
   deleteMyProduct,
   getBestSelling,
@@ -38,8 +40,15 @@ productRouter.get(SELLER_PRODUCT_PATHS, verifyToken, verifySeller, getMyProducts
 productRouter.get([...SELLER_PRODUCT_PATHS.map((p) => `${p}/:id`)], verifyToken, verifySeller, getMyProductById);
 productRouter.put([...SELLER_PRODUCT_PATHS.map((p) => `${p}/:id`)], verifyToken, verifySeller, productUpload, updateMyProduct);
 productRouter.delete([...SELLER_PRODUCT_PATHS.map((p) => `${p}/:id`)], verifyToken, verifySeller, deleteMyProduct);
+productRouter.patch(
+  [...SELLER_PRODUCT_PATHS.map((p) => `${p}/:id/archive`)],
+  verifyToken,
+  verifySeller,
+  archiveMyProduct
+);
 
 /* admin moderation */
 productRouter.get("/admin/products", verifyToken, verifyAdmin, adminGetProducts);
 productRouter.get("/admin/products/:id", verifyToken, verifyAdmin, adminGetProduct);
 productRouter.patch("/admin/products/:id/status", verifyToken, verifyAdmin, adminModerateProduct);
+productRouter.delete("/admin/products/:id", verifyToken, verifyAdmin, adminDeleteProduct);
