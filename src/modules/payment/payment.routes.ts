@@ -7,7 +7,7 @@ import { markOrderPaid, markOrderFailed } from "../../services/order.service";
 import { getStripe, stripeConfigured } from "../../services/stripe.service";
 import { Order } from "../../models/order.model";
 import { User } from "../../models/user.model";
-import { pagination, qString } from "../../utils/query";
+import { pageMeta, pagination, qString } from "../../utils/query";
 
 export const paymentRouter = Router();
 
@@ -123,7 +123,7 @@ paymentRouter.get(
         createdAt: o.createdAt,
         itemCount: o.items.length,
       })),
-      pagination: { total, page, limit, totalPages: Math.max(1, Math.ceil(total / limit)) },
+      pagination: pageMeta(total, page, limit),
     });
   })
 );
@@ -155,7 +155,8 @@ paymentRouter.get(
           receipt_email: intent.receipt_email,
         };
       } catch (error) {
-        gatewayDetail = { error: String(error) };
+        console.error("[stripe] Failed to retrieve gateway detail:", error);
+        gatewayDetail = { error: "Gateway detail unavailable." };
       }
     }
 

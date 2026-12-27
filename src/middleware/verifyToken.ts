@@ -50,6 +50,7 @@ export const verifyToken = async (req: Request, _res: Response, next: NextFuncti
     let payload: AuthPayload;
     try {
       payload = jwt.verify(token, env.jwtSecret, {
+        algorithms: ["HS256"],
         issuer: "pixelmart",
         audience: "pixelmart-api",
       }) as AuthPayload;
@@ -80,6 +81,7 @@ export const attachOptionalUser = async (req: Request, _res: Response, next: Nex
   if (!header?.startsWith("Bearer ")) return next();
   try {
     const payload = jwt.verify(header.slice(7), env.jwtSecret, {
+      algorithms: ["HS256"],
       issuer: "pixelmart",
       audience: "pixelmart-api",
     }) as AuthPayload;

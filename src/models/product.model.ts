@@ -16,6 +16,16 @@ export interface IProduct {
   fileName: string;
   price: number;
   discountPrice?: number;
+  /** Denormalized effective price (discountPrice ?? price) for indexed filter/sort */
+  effectivePrice?: number;
+  /** Last approved content snapshot — used to detect substantive updates for buyer notifications */
+  approvedSnapshot?: {
+    fileKey: string;
+    description: string;
+    price: number;
+    discountPrice: number | null;
+    thumbnail: string;
+  };
   tags: string[];
   fileType: string;
   fileSize: string;
@@ -45,6 +55,20 @@ const productSchema = new Schema<IProduct>(
     fileName: { type: String, default: "" },
     price: { type: Number, required: true, min: 0 },
     discountPrice: { type: Number, min: 0, default: null },
+    effectivePrice: { type: Number, min: 0 },
+    approvedSnapshot: {
+      type: new Schema(
+        {
+          fileKey: { type: String, required: true },
+          description: { type: String, required: true },
+          price: { type: Number, required: true },
+          discountPrice: { type: Number, default: null },
+          thumbnail: { type: String, required: true },
+        },
+        { _id: false }
+      ),
+      default: undefined,
+    },
     tags: { type: [String], default: [] },
     fileType: { type: String, required: true },
     fileSize: { type: String, default: "" },
@@ -59,9 +83,22 @@ const productSchema = new Schema<IProduct>(
   { timestamps: true }
 );
 
+// Keep the indexed effective price in sync on every Mongoose write path.
+productSchema.pre("save", function (next) {
+  this.effectivePrice = this.discountPrice ?? this.price;
+  next();
+});
+productSchema.pre("insertMany", function (next, docs) {
+  for (const doc of Array.isArray(docs) ? docs : [docs]) {
+    doc.effectivePrice = doc.discountPrice ?? doc.price;
+  }
+  next();
+});
+
 // ---- Frequently queried fields / Challenge 3: indexes ----
 productSchema.index({ status: 1, createdAt: -1 });
 productSchema.index({ status: 1, category: 1, price: 1 });
+productSchema.index({ status: 1, effectivePrice: 1 });
 productSchema.index({ status: 1, totalSales: -1 });
 productSchema.index({ status: 1, ratingAvg: -1 });
 productSchema.index({ seller: 1, status: 1 });

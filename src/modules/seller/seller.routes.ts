@@ -7,7 +7,7 @@ import { User } from "../../models/user.model";
 import { Product } from "../../models/product.model";
 import { ApiError } from "../../utils/ApiError";
 import { catchAsync } from "../../utils/catchAsync";
-import { pagination, qString } from "../../utils/query";
+import { pageMeta, pagination, qString } from "../../utils/query";
 import { verifyToken } from "../../middleware/verifyToken";
 import { requireAuth, verifyAdmin, verifyBuyer, verifySeller } from "../../middleware/roles";
 import { addNotifications } from "../notification/notification.service";
@@ -103,7 +103,7 @@ sellerRouter.get(
       success: true,
       applications: items,
       counts,
-      pagination: { total, page, limit, totalPages: Math.max(1, Math.ceil(total / limit)) },
+      pagination: pageMeta(total, page, limit),
     });
   })
 );
@@ -214,7 +214,7 @@ sellerRouter.get(
       success: true,
       creator: { ...seller, stats: stats[0] ?? { productCount: 0, totalSales: 0, avgRating: 0 } },
       products,
-      pagination: { total, page, limit, totalPages: Math.max(1, Math.ceil(total / limit)) },
+      pagination: pageMeta(total, page, limit),
     });
   })
 );
@@ -292,7 +292,7 @@ sellerRouter.get(
         net: row.item.net,
       })),
       totals: totalsRes[0] ?? { gross: 0, commission: 0, net: 0 },
-      pagination: { total, page, limit, totalPages: Math.max(1, Math.ceil(total / limit)) },
+      pagination: pageMeta(total, page, limit),
     });
   })
 );

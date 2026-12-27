@@ -1,6 +1,7 @@
 import multer from "multer";
 import path from "path";
 import fs from "fs";
+import { Transform } from "stream";
 import { Request } from "express";
 import { env } from "../config/env";
 import { ApiError } from "../utils/ApiError";
@@ -94,17 +95,87 @@ export const uploadProductFile = productFileUpload.single("file");
 /** Upload several preview images at once */
 export const uploadImages = imageUpload.array("images", 8);
 
+const IMAGE_MAX_BYTES = 5 * 1024 * 1024;
+
 /**
- * Single request for POST /api/seller/products:
- *  - `file`      → PRIVATE_DIR (digital product, only reachable through the download endpoint)
- *  - `thumbnail` / `previews` → UPLOADS_DIR (public images)
+ * Multer's `limits.fileSize` is global for a multipart parser. Wrap disk
+ * storage with a per-field byte counter so `thumbnail`/`previews` are capped
+ * at 5 MB while the private `file` keeps `env.maxFileSizeMb`.
  */
-export const productUpload = multer({
-  storage: multer.diskStorage({
+const productFileStorage = (): multer.StorageEngine => {
+  const base = multer.diskStorage({
     destination: (_req, file, cb) =>
       cb(null, file.fieldname === "file" ? PRIVATE_DIR : UPLOADS_DIR),
     filename: (_req, file, cb) => cb(null, safeStoredName(file)),
-  }),
+  });
+
+  return {
+    _removeFile: (req, file, cb) => base._removeFile!(req, file, cb),
+    _handleFile: (req, file, cb) => {
+      const isProductFile = file.fieldname === "file";
+      const maxBytes = isProductFile ? env.maxFileSizeMb * 1024 * 1024 : IMAGE_MAX_BYTES;
+      let bytes = 0;
+      let finished = false;
+      const finish = (err?: Error | null, info?: Partial<Express.Multer.File>) => {
+        if (finished) return;
+        finished = true;
+        cb(err, info);
+      };
+
+      const limiter = new Transform({
+        transform(chunk: Buffer, _encoding, next) {
+          bytes += chunk.length;
+          if (bytes > maxBytes) {
+            next(
+              new ApiError(
+                413,
+                isProductFile
+                  ? "Product file exceeds the maximum allowed size."
+                  : "Thumbnail/preview image exceeds the 5 MB limit."
+              )
+            );
+            return;
+          }
+          next(null, chunk);
+        },
+      });
+
+      // Busboy's file object exposes `stream` as read-only, so build a plain
+      // view with the limiter piped in front of the original stream.
+      // DiskStorage only listens for errors on the write stream, so handle
+      // limiter errors here and let multer's callback abort the request.
+      limiter.on("error", (err) => {
+        limiter.unpipe();
+        file.stream.unpipe(limiter);
+        file.stream.resume();
+        finish(err);
+      });
+
+      const capped = {
+        fieldname: file.fieldname,
+        originalname: file.originalname,
+        encoding: file.encoding,
+        mimetype: file.mimetype,
+        stream: file.stream.pipe(limiter),
+      } as unknown as Express.Multer.File;
+      base._handleFile!(req, capped, (err, info) => {
+        if (err) {
+          if (info?.path) base._removeFile!(req, info as Express.Multer.File, () => undefined);
+          return finish(err, info);
+        }
+        finish(null, info);
+      });
+    },
+  };
+};
+
+/**
+ * Single request for POST /api/seller/products:
+ *  - `file`      → PRIVATE_DIR (digital product, only reachable through the download endpoint)
+ *  - `thumbnail` / `previews` → UPLOADS_DIR (public images, max 5 MB each)
+ */
+export const productUpload = multer({
+  storage: productFileStorage(),
   limits: { fileSize: env.maxFileSizeMb * 1024 * 1024 },
   fileFilter: (req, file, cb) => {
     if (file.fieldname === "file") {

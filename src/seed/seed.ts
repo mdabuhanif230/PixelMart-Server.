@@ -50,6 +50,21 @@ async function ensureUser(
 }
 
 async function main() {
+  const seedPasswords = {
+    admin: process.env.SEED_ADMIN_PASSWORD,
+    seller: process.env.SEED_SELLER_PASSWORD,
+    buyer: process.env.SEED_BUYER_PASSWORD,
+  };
+  const missing = Object.entries(seedPasswords)
+    .filter(([, value]) => !value)
+    .map(([key]) => `SEED_${key.toUpperCase()}_PASSWORD`);
+  if (missing.length) {
+    throw new Error(
+      `Seeding requires these environment variables in .env: ${missing.join(", ")}. ` +
+        "Set strong demo passwords before running npm run seed."
+    );
+  }
+
   console.log("[seed] connecting…");
   await connectDB();
 
@@ -88,49 +103,49 @@ async function main() {
   const admin = await ensureUser(auth, {
     name: "Ayaan Rahman",
     email: "mhabuhanif230@gmail.com",
-    password: "Hanif15387126",
+    password: seedPasswords.admin!,
     image: img("pixelmart-admin", 200, 200),
   });
   const seller1 = await ensureUser(auth, {
     name: "Nusrat Jahan",
     email: "nusrat@pixelmart.com",
-    password: "Seller@1234",
+    password: seedPasswords.seller!,
     image: img("pixelmart-seller1", 200, 200),
   });
   const seller2 = await ensureUser(auth, {
     name: "Tanvir Ahmed",
     email: "tanvir@pixelmart.com",
-    password: "Seller@1234",
+    password: seedPasswords.seller!,
     image: img("pixelmart-seller2", 200, 200),
   });
   const seller3 = await ensureUser(auth, {
     name: "Sadia Islam",
     email: "sadia@pixelmart.com",
-    password: "Seller@1234",
+    password: seedPasswords.seller!,
     image: img("pixelmart-seller3", 200, 200),
   });
   const buyer1 = await ensureUser(auth, {
     name: "Rafiul Karim",
     email: "rafi@pixelmart.com",
-    password: "Buyer@1234",
+    password: seedPasswords.buyer!,
     image: img("pixelmart-buyer1", 200, 200),
   });
   const buyer2 = await ensureUser(auth, {
     name: "Mehjabin Chowdhury",
     email: "meh@pixelmart.com",
-    password: "Buyer@1234",
+    password: seedPasswords.buyer!,
     image: img("pixelmart-buyer2", 200, 200),
   });
   const buyer3 = await ensureUser(auth, {
     name: "Imran Hossain",
     email: "imran@pixelmart.com",
-    password: "Buyer@1234",
+    password: seedPasswords.buyer!,
     image: img("pixelmart-buyer3", 200, 200),
   });
   const pendingBuyer = await ensureUser(auth, {
     name: "Farhana Akter",
     email: "farhana@pixelmart.com",
-    password: "Buyer@1234",
+    password: seedPasswords.buyer!,
     image: img("pixelmart-buyer4", 200, 200),
   });
 
@@ -589,7 +604,7 @@ async function main() {
     applications: await SellerApplication.countDocuments(),
   };
   console.log("[seed] done ✅", counts);
-  console.log("[seed] Demo accounts initialized. See the server README for development credentials.");
+  console.log("[seed] Demo accounts initialized with SEED_* password env vars from .env.");
 
   await disconnectDB();
 }

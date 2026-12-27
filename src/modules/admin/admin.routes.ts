@@ -3,7 +3,7 @@ import { z } from "zod";
 import { User } from "../../models/user.model";
 import { ApiError } from "../../utils/ApiError";
 import { catchAsync } from "../../utils/catchAsync";
-import { pagination, qString } from "../../utils/query";
+import { pageMeta, pagination, qString } from "../../utils/query";
 import { verifyToken } from "../../middleware/verifyToken";
 import { verifyAdmin } from "../../middleware/roles";
 
@@ -48,7 +48,7 @@ adminRouter.get(
     res.json({
       success: true,
       users: items.map((u) => ({ ...u, _id: String(u._id) })),
-      pagination: { total, page, limit, totalPages: Math.max(1, Math.ceil(total / limit)) },
+      pagination: pageMeta(total, page, limit),
       roleCounts,
     });
   })

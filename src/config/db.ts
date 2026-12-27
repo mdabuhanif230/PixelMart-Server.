@@ -1,5 +1,6 @@
 import mongoose from "mongoose";
 import { env } from "./env";
+import { Product } from "../models/product.model";
 
 const RETRY_DELAY_MS = 15_000;
 
@@ -37,6 +38,22 @@ function registerConnectionListeners() {
   });
 }
 
+/** Safe one-time backfill for documents created before effectivePrice existed. */
+export async function backfillEffectivePrice() {
+  try {
+    const result = await Product.updateMany(
+      { effectivePrice: { $exists: false } },
+      [{ $set: { effectivePrice: { $ifNull: ["$discountPrice", "$price"] } } }]
+    );
+    if (result.modifiedCount) {
+      console.log(`[db] Backfilled effectivePrice on ${result.modifiedCount} product(s)`);
+    }
+  } catch (error) {
+    // Never fail boot because of a backfill (e.g. degraded permissions/connection).
+    console.warn("[db] effectivePrice backfill skipped:", error instanceof Error ? error.message : String(error));
+  }
+}
+
 export async function connectDB(): Promise<boolean> {
   if (connected && mongoose.connection.readyState === 1) return true;
   if (connectionAttempt) return connectionAttempt;
@@ -58,6 +75,7 @@ export async function connectDB(): Promise<boolean> {
       connected = true;
       clearRetryTimer();
       console.log(`[db] MongoDB connected: ${mongoose.connection.name}`);
+      await backfillEffectivePrice();
       return true;
     } catch (error) {
       connected = false;

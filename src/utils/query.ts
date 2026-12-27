@@ -8,6 +8,9 @@ export interface PagedResult<T> {
     total: number;
     page: number;
     limit: number;
+    /** Challenge 2 aliases — same values as `page` / `limit` */
+    currentPage: number;
+    pageSize: number;
     totalPages: number;
     hasMore: boolean;
   };
@@ -17,6 +20,19 @@ export function pagination(req: Request, defaultLimit = 12, maxLimit = 50) {
   const page = Math.max(1, Math.floor(Number(req.query.page) || 1));
   const limit = Math.min(maxLimit, Math.max(1, Math.floor(Number(req.query.limit) || defaultLimit)));
   return { page, limit, skip: (page - 1) * limit };
+}
+
+/** Consistent pagination envelope with both current API keys and Challenge 2 keys. */
+export function pageMeta(total: number, page: number, limit: number, hasMore?: boolean) {
+  return {
+    total,
+    page,
+    limit,
+    currentPage: page,
+    pageSize: limit,
+    totalPages: Math.max(1, Math.ceil(total / limit)),
+    ...(hasMore === undefined ? {} : { hasMore }),
+  };
 }
 
 export function escapeRegex(value: string) {
@@ -49,10 +65,12 @@ export function qObjectId(value: unknown, name: string): Types.ObjectId | undefi
 /** Build a stable sort object from a `sort` query value. */
 export function buildSort(sort?: string): Record<string, 1 | -1> {
   switch (sort) {
+    // effectivePrice (discountPrice ?? price) is kept synced + indexed so
+    // discounted listings sort by what buyers actually pay.
     case "price_asc":
-      return { price: 1 };
+      return { effectivePrice: 1 };
     case "price_desc":
-      return { price: -1 };
+      return { effectivePrice: -1 };
     case "popular":
       return { totalSales: -1, createdAt: -1 };
     case "rating":

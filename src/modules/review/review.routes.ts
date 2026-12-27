@@ -6,7 +6,7 @@ import { Product } from "../../models/product.model";
 import { Order } from "../../models/order.model";
 import { ApiError } from "../../utils/ApiError";
 import { catchAsync } from "../../utils/catchAsync";
-import { escapeRegex, pagination, qObjectId, qString } from "../../utils/query";
+import { escapeRegex, pageMeta, pagination, qObjectId, qString } from "../../utils/query";
 import { attachOptionalUser, verifyToken } from "../../middleware/verifyToken";
 import { requireAuth, verifyAdmin, verifyBuyer, verifySeller } from "../../middleware/roles";
 import { recomputeProductRating } from "../product/product.service";
@@ -19,14 +19,20 @@ const reviewSchema = z.object({
   comment: z.string().min(5, "Comment must be at least 5 characters").max(1000),
 });
 
-/** Buyer must own a paid order containing this product, and may review only once. */
-async function assertEligible(buyerId: Types.ObjectId, productId: string) {
-  if (!Types.ObjectId.isValid(productId)) throw ApiError.badRequest("Invalid product id");
+type EligibilityResult =
+  | { ok: true; product: { _id: Types.ObjectId; name: string; seller: Types.ObjectId } }
+  | { ok: false; error: ApiError };
 
-  const product = await Product.findById(productId).select("seller name");
-  if (!product || product.status !== "approved") throw ApiError.notFound("Product not found");
+/** Single source of truth for review eligibility (POST /api/reviews & viewerCanReview). */
+async function checkEligibility(buyerId: Types.ObjectId, productId: string): Promise<EligibilityResult> {
+  if (!Types.ObjectId.isValid(productId)) return { ok: false, error: ApiError.badRequest("Invalid product id") };
+
+  const product = await Product.findById(productId).select("seller name status");
+  if (!product || product.status !== "approved") {
+    return { ok: false, error: ApiError.notFound("Product not found") };
+  }
   if (String(product.seller) === String(buyerId)) {
-    throw ApiError.forbidden("Sellers cannot review their own products.");
+    return { ok: false, error: ApiError.forbidden("Sellers cannot review their own products.") };
   }
 
   const paidOrder = await Order.exists({
@@ -34,11 +40,19 @@ async function assertEligible(buyerId: Types.ObjectId, productId: string) {
     status: "paid",
     "items.product": new Types.ObjectId(productId),
   });
-  if (!paidOrder) throw ApiError.forbidden("Only verified purchasers can review this product.");
+  if (!paidOrder) {
+    return { ok: false, error: ApiError.forbidden("Only verified purchasers can review this product.") };
+  }
 
   const existing = await Review.findOne({ product: productId, reviewer: buyerId });
-  if (existing) throw ApiError.conflict("You have already reviewed this product.");
-  return product;
+  if (existing) return { ok: false, error: ApiError.conflict("You have already reviewed this product.") };
+  return { ok: true, product };
+}
+
+async function assertEligible(buyerId: Types.ObjectId, productId: string) {
+  const result = await checkEligibility(buyerId, productId);
+  if (!result.ok) throw result.error;
+  return result.product;
 }
 
 /** POST /api/reviews — eligible buyers only, one review per purchased product */
@@ -90,9 +104,9 @@ reviewRouter.delete(
   "/:id",
   verifyToken,
   catchAsync(async (req: Request, res: Response) => {
-    const user = req.user!;
-    const filter: Record<string, unknown> = { _id: req.params.id };
-    if (user.role !== "admin") filter.reviewer = user._id;
+    // Strictly author-only: admins must use DELETE /api/reviews/admin/:id,
+    // which requires a moderation reason, to remove someone else's review.
+    const filter: Record<string, unknown> = { _id: req.params.id, reviewer: req.user!._id };
 
     const review = await Review.findOneAndDelete(filter);
     if (!review) throw ApiError.notFound("Review not found or not yours.");
@@ -138,17 +152,22 @@ reviewRouter.get(
       ]),
     ]);
 
-    const viewerReview = req.user
-      ? await Review.findOne({ product: req.params.id, reviewer: req.user._id }).lean()
-      : null;
+    const [viewerReview, eligibility] = await Promise.all([
+      req.user
+        ? Review.findOne({ product: req.params.id, reviewer: req.user._id }).lean()
+        : Promise.resolve(null),
+      req.user && req.user.role === "buyer"
+        ? checkEligibility(req.user._id, req.params.id)
+        : Promise.resolve({ ok: false as const, error: undefined }),
+    ]);
 
     res.json({
       success: true,
       reviews: items.map((r) => ({ ...r, _id: String(r._id), viewerOwns: String(r.reviewer) === String(req.user?._id) })),
       stats: { average: agg[0] ? Math.round(agg[0].avg * 10) / 10 : 0, count: agg[0]?.count ?? 0 },
       viewerReview,
-      viewerCanReview: Boolean(req.user && req.user.role === "buyer"),
-      pagination: { total, page, limit, totalPages: Math.max(1, Math.ceil(total / limit)) },
+      viewerCanReview: eligibility.ok,
+      pagination: pageMeta(total, page, limit),
     });
   })
 );
@@ -168,7 +187,7 @@ reviewRouter.get(
     res.json({
       success: true,
       reviews: items,
-      pagination: { total, page, limit, totalPages: Math.max(1, Math.ceil(total / limit)) },
+      pagination: pageMeta(total, page, limit),
     });
   })
 );
@@ -205,7 +224,7 @@ reviewRouter.get(
       success: true,
       reviews: items,
       myProducts: myProducts.map((p) => ({ _id: p._id, name: (p as unknown as { name?: string }).name })),
-      pagination: { total, page, limit, totalPages: Math.max(1, Math.ceil(total / limit)) },
+      pagination: pageMeta(total, page, limit),
     });
   })
 );
@@ -239,7 +258,7 @@ reviewRouter.get(
     res.json({
       success: true,
       reviews: items,
-      pagination: { total, page, limit, totalPages: Math.max(1, Math.ceil(total / limit)) },
+      pagination: pageMeta(total, page, limit),
     });
   })
 );

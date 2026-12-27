@@ -2,7 +2,7 @@ import { Types } from "mongoose";
 import { Product, IProduct } from "../../models/product.model";
 import { Category } from "../../models/category.model";
 import { Review } from "../../models/review.model";
-import { escapeRegex, buildSort } from "../../utils/query";
+import { escapeRegex, buildSort, pageMeta } from "../../utils/query";
 
 export interface ProductQuery {
   q?: string;
@@ -50,11 +50,12 @@ export async function queryProducts(query: ProductQuery) {
   }
 
   if (query.minPrice !== undefined || query.maxPrice !== undefined) {
-    const price: Record<string, number> = {};
-    // effective price (discount if present) is not indexed separately; price filter uses base price
-    if (query.minPrice !== undefined) price.$gte = query.minPrice;
-    if (query.maxPrice !== undefined) price.$lte = query.maxPrice;
-    filter.price = price;
+    const effectivePrice: Record<string, number> = {};
+    // Synced by pre-save/pre-insertMany hooks and backfilled at startup, so
+    // min/max price filters use the indexed effective (discounted) price.
+    if (query.minPrice !== undefined) effectivePrice.$gte = query.minPrice;
+    if (query.maxPrice !== undefined) effectivePrice.$lte = query.maxPrice;
+    filter.effectivePrice = effectivePrice;
   }
 
   if (query.minRating !== undefined) {
@@ -81,10 +82,7 @@ export async function queryProducts(query: ProductQuery) {
   return {
     items,
     pagination: {
-      total,
-      page: query.page,
-      limit: query.limit,
-      totalPages: Math.max(1, Math.ceil(total / query.limit)),
+      ...pageMeta(total, query.page, query.limit),
       hasMore: query.page * query.limit < total,
     },
   };

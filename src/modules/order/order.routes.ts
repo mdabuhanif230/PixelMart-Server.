@@ -9,7 +9,7 @@ import { Product } from "../../models/product.model";
 import { User } from "../../models/user.model";
 import { ApiError } from "../../utils/ApiError";
 import { catchAsync } from "../../utils/catchAsync";
-import { pagination, qString } from "../../utils/query";
+import { pageMeta, pagination, qString } from "../../utils/query";
 import { verifyToken } from "../../middleware/verifyToken";
 import { requireAuth, verifyAdmin, verifyBuyer } from "../../middleware/roles";
 import { createCheckoutSession, markOrderFailed, markOrderPaid } from "../../services/order.service";
@@ -67,7 +67,7 @@ orderRouter.get(
     res.json({
       success: true,
       orders: items,
-      pagination: { total, page, limit, totalPages: Math.max(1, Math.ceil(total / limit)) },
+      pagination: pageMeta(total, page, limit),
     });
   })
 );
@@ -255,11 +255,14 @@ orderRouter.get(
       const matchingBuyers = await User.find({ $or: [{ email: rx }, { name: rx }] })
         .select("_id")
         .limit(500);
-      filter.$or = [
+      const or: Record<string, unknown>[] = [
         { orderNumber: rx },
         { "payment.paymentIntentId": rx },
         { buyer: { $in: matchingBuyers.map((u) => u._id) } },
       ];
+      // Admins paste the order id straight from the URL — match _id too.
+      if (Types.ObjectId.isValid(q)) or.push({ _id: new Types.ObjectId(q) });
+      filter.$or = or;
     }
 
     const [items, total] = await Promise.all([
@@ -275,7 +278,7 @@ orderRouter.get(
     res.json({
       success: true,
       orders: items,
-      pagination: { total, page, limit, totalPages: Math.max(1, Math.ceil(total / limit)) },
+      pagination: pageMeta(total, page, limit),
     });
   })
 );

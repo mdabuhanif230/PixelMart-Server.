@@ -182,7 +182,7 @@ statsRouter.get(
   verifyToken,
   verifyAdmin,
   catchAsync(async (_req: Request, res: Response) => {
-    const [roleCounts, productCounts, revenue, monthlyRevenue, registrations, categoryDist, appCounts] =
+    const [roleCounts, productCounts, revenue, totalOrders, monthlyRevenue, registrations, categoryDist, appCounts] =
       await Promise.all([
         User.aggregate([{ $group: { _id: "$role", count: { $sum: 1 } } }]),
         Product.aggregate([{ $group: { _id: "$status", count: { $sum: 1 } } }]),
@@ -190,6 +190,8 @@ statsRouter.get(
           { $match: { status: "paid" } },
           { $group: { _id: null, revenue: { $sum: "$total" }, orders: { $sum: 1 }, commission: { $sum: { $sum: "$items.commission" } } } },
         ]),
+        // Total orders counts every status; grossRevenue above stays paid-only.
+        Order.countDocuments({}),
         Order.aggregate([
           { $match: { status: "paid", createdAt: { $gte: new Date(Date.now() - 180 * 864e5) } } },
           { $group: { _id: { $dateToString: { format: "%Y-%m", date: "$createdAt" } }, revenue: { $sum: "$total" }, orders: { $sum: 1 } } },
@@ -224,7 +226,7 @@ statsRouter.get(
         totalAdmins: roles.admin,
         totalProducts: Object.values(products).reduce((a, b) => a + b, 0),
         pendingApprovals: products.pending,
-        totalOrders: revenue[0]?.orders ?? 0,
+        totalOrders,
         grossRevenue: revenue[0]?.revenue ?? 0,
         platformCommission: revenue[0]?.commission ?? 0,
         pendingSellerApplications: appCounts.find((a: { _id: string }) => a._id === "pending")?.count ?? 0,
